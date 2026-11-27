@@ -1,0 +1,50 @@
+# === QuickOTP — .gitignore ===
+
+# Virtual environment
+venv/
+env/
+.venv/
+
+# Python cache
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+
+# Build / dist / archives
+build/
+dist/
+*.spec
+*.zip
+share_export/
+installer/output/
+
+# Sensitive / credentials / local config (NEVER commit these)
+*credentials*.json
+*token*.json
+*client_secret*.json
+config/oauth_client.json
+config/app_settings.json
+.env
+.env.*
+*.key
+*.pem
+
+# Logs (including rotated logs)
+logs/
+*.log
+*.log.*
+
+# IDE
+.idea/
+.vscode/
+*.swp
+
+# OS
+Thumbs.db
+.DS_Store
+
+# Test artifacts
+.pytest_cache/
+htmlcov/
+.coverage

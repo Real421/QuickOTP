@@ -1,0 +1,47 @@
+# ============================================================
+# Email OTP Autofill — Python Dependencies
+# Target: Python 3.11+ (tested on 3.14)
+# Install: pip install -r requirements.txt
+# ============================================================
+
+# --- Google API & Auth ---
+google-auth==2.38.0
+google-auth-oauthlib==1.2.1
+google-auth-httplib2==0.2.0
+google-api-python-client==2.165.0
+google-cloud-pubsub==2.27.1
+
+# --- Windows Integration ---
+pywin32>=312  # 308 not available for Python 3.14+
+# Windows Credential Manager (DPAPI wrapper)
+keyring==25.6.0
+
+# --- UI & System Tray ---
+# CustomTkinter for modern dark-mode UI
+customtkinter==5.2.2
+pystray==0.19.5
+# Pillow for icon manipulation
+Pillow==11.2.1
+
+# --- Autofill & Input ---
+pyautogui==0.9.54
+pyperclip==1.9.0
+# For UI Automation (Windows Accessibility API)
+comtypes==1.4.8
+
+# --- Networking & Utilities ---
+requests==2.32.3
+httplib2==0.22.0
+
+# --- Security ---
+cryptography==44.0.3
+
+# --- Async & Threading ---
+# (stdlib asyncio used; no extra needed)
+
+# --- Testing ---
+pytest==8.3.5
+pytest-mock==3.14.0
+
+# --- Packaging (dev only) ---
+pyinstaller==6.13.0
