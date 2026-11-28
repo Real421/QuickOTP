@@ -151,18 +151,22 @@ def _copy_app_files(app_dir: Path) -> None:
     app_dir.mkdir(parents=True, exist_ok=True)
     shutil.copytree(PROJECT_ROOT / "src", app_dir / "src", ignore=_ignore_dev_caches, dirs_exist_ok=True)
     shutil.copytree(PROJECT_ROOT / "assets", app_dir / "assets", ignore=_ignore_dev_caches, dirs_exist_ok=True)
+    icon_src = PROJECT_ROOT / "assets" / "icons" / "app_icon.ico"
+    if icon_src.exists():
+        shutil.copy2(icon_src, app_dir / "assets" / "app_icon.ico")
     shutil.copy2(PROJECT_ROOT / "README.md", app_dir / "README.md")
     print("Copied clean src/, assets/, and README.md")
 
 
 def _write_launchers(staging_root: Path) -> None:
-    """Create one-click QuickOTP.bat and Create_Desktop_Shortcut.bat."""
+    """Create one-click QuickOTP.bat and Create_Desktop_Shortcut.bat with custom-icon .lnk support."""
     quickotp_bat = """@echo off
 setlocal
 set "ROOT_DIR=%~dp0"
 if "%ROOT_DIR:~-1%"=="\\" set "ROOT_DIR=%ROOT_DIR:~0,-1%"
 set "RUNTIME_DIR=%ROOT_DIR%\\runtime"
 set "APP_DIR=%ROOT_DIR%\\app"
+set "ICON_PATH=%APP_DIR%\\assets\\app_icon.ico"
 set "TCL_LIBRARY=%RUNTIME_DIR%\\tcl\\tcl8.6"
 set "TK_LIBRARY=%RUNTIME_DIR%\\tcl\\tk8.6"
 set "PYTHONNOUSERSITE=1"
@@ -175,6 +179,21 @@ if not exist "%RUNTIME_DIR%\\pythonw.exe" (
 )
 
 start "" /D "%APP_DIR%" "%RUNTIME_DIR%\\pythonw.exe" "%APP_DIR%\\src\\main.py" %*
+
+if not exist "%ROOT_DIR%\\QuickOTP.lnk" (
+    powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command ^
+      "$Wsh = New-Object -ComObject WScript.Shell; " ^
+      "$Desktop = [Environment]::GetFolderPath('Desktop'); " ^
+      "foreach ($dest in @((Join-Path '%ROOT_DIR%' 'QuickOTP.lnk'), (Join-Path $Desktop 'QuickOTP.lnk'))) { " ^
+      "  $s = $Wsh.CreateShortcut($dest); " ^
+      "  $s.TargetPath = '%ROOT_DIR%\\QuickOTP.bat'; " ^
+      "  $s.WorkingDirectory = '%ROOT_DIR%'; " ^
+      "  $s.IconLocation = '%ICON_PATH%,0'; " ^
+      "  $s.WindowStyle = 7; " ^
+      "  $s.Description = 'QuickOTP - Instant Email OTP Autofill'; " ^
+      "  $s.Save(); " ^
+      "}" >nul 2>&1
+)
 exit /b 0
 """
     (staging_root / "QuickOTP.bat").write_text(quickotp_bat, encoding="utf-8")
@@ -184,23 +203,25 @@ setlocal
 set "ROOT_DIR=%~dp0"
 if "%ROOT_DIR:~-1%"=="\\" set "ROOT_DIR=%ROOT_DIR:~0,-1%"
 set "TARGET=%ROOT_DIR%\\QuickOTP.bat"
-set "ICON=%ROOT_DIR%\\app\\assets\\icons\\app_icon.ico"
+set "ICON=%ROOT_DIR%\\app\\assets\\app_icon.ico"
 
 powershell -NoProfile -ExecutionPolicy Bypass -Command ^
   "$Wsh = New-Object -ComObject WScript.Shell; " ^
   "$Desktop = [Environment]::GetFolderPath('Desktop'); " ^
-  "$Shortcut = $Wsh.CreateShortcut((Join-Path $Desktop 'QuickOTP.lnk')); " ^
-  "$Shortcut.TargetPath = '%TARGET%'; " ^
-  "$Shortcut.WorkingDirectory = '%ROOT_DIR%'; " ^
-  "$Shortcut.IconLocation = '%ICON%,0'; " ^
-  "$Shortcut.WindowStyle = 7; " ^
-  "$Shortcut.Description = 'QuickOTP - Instant Email OTP Autofill'; " ^
-  "$Shortcut.Save()"
+  "foreach ($dest in @((Join-Path '%ROOT_DIR%' 'QuickOTP.lnk'), (Join-Path $Desktop 'QuickOTP.lnk'))) { " ^
+  "  $s = $Wsh.CreateShortcut($dest); " ^
+  "  $s.TargetPath = '%TARGET%'; " ^
+  "  $s.WorkingDirectory = '%ROOT_DIR%'; " ^
+  "  $s.IconLocation = '%ICON%,0'; " ^
+  "  $s.WindowStyle = 7; " ^
+  "  $s.Description = 'QuickOTP - Instant Email OTP Autofill'; " ^
+  "  $s.Save(); " ^
+  "}"
 
 if %ERRORLEVEL% EQU 0 (
-    echo QuickOTP Desktop shortcut created!
+    echo QuickOTP local and Desktop shortcuts created with QuickOTP icon!
 ) else (
-    echo Failed to create Desktop shortcut.
+    echo Failed to create shortcuts.
 )
 pause
 """
