@@ -4,18 +4,20 @@
 
 ---
 
-## 🚀 Quick Start (Takes ~30 Seconds)
+## 🚀 Quick Start (Takes ~30 Seconds — No Python Install Needed)
 
-### Download & Launch `QuickOTP.exe`
+### 1. Download, Extract & Launch `QuickOTP.bat` (Recommended)
 1. Go to the **[Releases](https://github.com/Real421/QuickOTP/releases)** page on GitHub.
-2. Download **`QuickOTP.exe`**.
-3. Double-click **`QuickOTP.exe`** to start QuickOTP (no Python or coding setup needed).
-   - *If Windows SmartScreen shows a "Windows protected your PC" message, click **More info** → **Run anyway**.*
-4. Look for the **Teal Shield QuickOTP icon** in the bottom-right Windows system tray (near the clock), or click it to open the **QuickOTP Dashboard**.
+2. Download **`QuickOTP-Portable.zip`**.
+3. Right-click **`QuickOTP-Portable.zip`** → **Extract All...**
+4. Open the extracted **`QuickOTP`** folder and double-click **`QuickOTP.bat`**.
+   - Powered by the official signed Python embeddable runtime — **no Python installation required** and **avoids Windows Smart App Control blocks on unsigned `.exe` files**.
+   - *(Optional)* Double-click **`Create_Desktop_Shortcut.bat`** inside the folder to add a QuickOTP icon to your Desktop.
+5. Look for the **Teal Shield QuickOTP icon** in the bottom-right Windows system tray (near the clock), or click it to open the **QuickOTP Dashboard**.
 
 ---
 
-### Connect Your Email in 3 Easy Steps
+### 2. Connect Your Email in 3 Easy Steps
 
 #### Step 1 — Turn On 2-Step Verification & Create an App Password
 1. Open your **Google Account → Security** and make sure **2-Step Verification** is turned **ON**.
@@ -45,7 +47,7 @@
 ---
 
 <details>
-<summary><strong>🔧 Advanced: Google Cloud OAuth & Running from Source (Developers)</strong></summary>
+<summary><strong>🔧 Advanced: Google Cloud OAuth & Building from Source (Developers)</strong></summary>
 
 ### Option A — Google Cloud OAuth + Pub/Sub Mode
 If you prefer OAuth 2.0 + Gmail Push Notifications over Quick Connect:
@@ -61,9 +63,9 @@ venv\Scripts\pip install -r requirements.txt
 venv\Scripts\python src/main.py
 ```
 
-Build standalone `dist/QuickOTP.exe`:
+Build Portable Windows ZIP (`dist/QuickOTP-Portable.zip`):
 ```powershell
-venv\Scripts\python installer/build.py
+venv\Scripts\python installer/build_portable.py
 ```
 
 Run unit tests:
