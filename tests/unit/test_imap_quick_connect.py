@@ -424,3 +424,21 @@ class TestQuickConnectUI:
         assert dash._dropdown_win is not None and dash._dropdown_win.winfo_exists()
         dash._close_dropdown()
         dash._window.destroy()
+
+    def test_windows_app_user_model_id_and_design_preview_helpers(self, tk_root):
+        from src.ui.branding import apply_window_icon, set_windows_app_user_model_id
+        from src.ui.design_preview import _PreviewAuthManager, build_sample_history
+
+        assert set_windows_app_user_model_id("QuickOTP.Test.App") is True
+
+        top = tk.Toplevel(tk_root)
+        apply_window_icon(top)
+        assert hasattr(top, "_quickotp_icon_photo")
+        top.destroy()
+
+        history = build_sample_history()
+        assert len(history) >= 2
+        auth = _PreviewAuthManager()
+        assert auth.is_authenticated() is False
+        auth.mode = "connected_oauth"
+        assert auth.is_authenticated() is True

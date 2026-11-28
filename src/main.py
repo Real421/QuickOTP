@@ -27,9 +27,24 @@ from src.ui.tray_app import TrayApp
 logger = logging.getLogger(__name__)
 
 
-def main() -> None:
+def main(argv=None) -> None:
     """Application entry point."""
+    import argparse
+
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("--design-preview", action="store_true")
+    parser.add_argument("--preview-state", default="connected_imap")
+    args, _ = parser.parse_known_args(argv)
+
     setup_logging()
+
+    from src.ui.branding import set_windows_app_user_model_id
+    set_windows_app_user_model_id()
+
+    if args.design_preview:
+        from src.ui.design_preview import run_design_preview
+        run_design_preview(initial_state=args.preview_state)
+        return
 
     instance_guard = SingleInstanceGuard()
     if not instance_guard.acquire():

@@ -43,15 +43,13 @@ class TrayApp:
         self._history_lock = threading.Lock()
 
         # Tkinter root (hidden — popup and dashboard are Toplevels)
+        from src.ui.branding import apply_window_icon, set_windows_app_user_model_id
+        set_windows_app_user_model_id()
+
         self._root = tk.Tk()
         self._root.withdraw()
         self._root.title("QuickOTP")
-        try:
-            from src.ui.branding import APP_ICON_ICO
-            if APP_ICON_ICO.exists():
-                self._root.iconbitmap(default=str(APP_ICON_ICO))
-        except Exception:
-            pass
+        apply_window_icon(self._root, is_root=True)
 
         # Lazy imports to avoid circular imports at module load time
         from src.ui.floating_popup import FloatingPopup

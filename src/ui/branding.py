@@ -187,3 +187,43 @@ def get_favicon_png_bytes() -> bytes:
     img.save(buf, format="PNG")
     _CACHED_FAVICON_BYTES = buf.getvalue()
     return _CACHED_FAVICON_BYTES
+
+
+def set_windows_app_user_model_id(app_id: str = "QuickOTP.Desktop.App") -> bool:
+    """
+    Set explicit Windows AppUserModelID so the taskbar displays QuickOTP's
+    own icon and groups windows properly instead of showing a generic Python icon.
+    """
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+        rc = ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(str(app_id))
+        return rc == 0
+    except Exception as exc:
+        logger.debug("Could not set Windows AppUserModelID: %s", exc)
+        return False
+
+
+def apply_window_icon(window, is_root: bool = False) -> None:
+    """
+    Apply both multi-size .ico (`iconbitmap`) and high-DPI PNG (`iconphoto`)
+    so the custom QuickOTP Shield icon renders sharply on Windows Taskbar,
+    Alt+Tab, and window titlebars (including frozen QuickOTP.exe builds).
+    """
+    try:
+        if APP_ICON_ICO.exists():
+            if is_root:
+                window.iconbitmap(default=str(APP_ICON_ICO))
+            else:
+                window.iconbitmap(str(APP_ICON_ICO))
+    except Exception:
+        pass
+    try:
+        from PIL import ImageTk
+        photo = ImageTk.PhotoImage(render_quickotp_image(size=64, paused=False, connected=True))
+        window._quickotp_icon_photo = photo  # Keep strong reference against GC
+        window.iconphoto(True, photo)
+    except Exception:
+        pass
+    return _CACHED_FAVICON_BYTES

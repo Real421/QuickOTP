@@ -112,18 +112,14 @@ class DashboardWindow:
 
     def show(self, tab_index: int = 0) -> None:
         """Create and display the dashboard window."""
+        from src.ui.branding import apply_window_icon
         self._window = win = tk.Toplevel(self._parent)
         win.title("QuickOTP — Dashboard")
-        win.geometry("700x570")
+        win.geometry("730x615")
         win.configure(bg=_BG)
         win.resizable(True, True)
-        win.minsize(580, 460)
-        try:
-            from src.ui.branding import APP_ICON_ICO
-            if APP_ICON_ICO.exists():
-                win.iconbitmap(str(APP_ICON_ICO))
-        except Exception:
-            pass
+        win.minsize(620, 500)
+        apply_window_icon(win)
 
         # Hide instead of destroying on close; dismiss floating menus first
         win.protocol("WM_DELETE_WINDOW", self._on_close)
@@ -222,26 +218,16 @@ class DashboardWindow:
             text="QuickOTP",
             bg=_HEADER_BG,
             fg=_FG,
-            font=("Segoe UI Semibold", 13),
+            font=("Segoe UI", 14, "bold"),
         ).pack(side=tk.LEFT)
 
         tk.Label(
-            title_row,
-            text=f"v{self._config.VERSION}",
-            bg=_CARD,
+            brand_stack,
+            text="Private local OTP detection & one-click autofill",
+            bg=_HEADER_BG,
             fg=_FG_DIM,
             font=("Segoe UI", 8),
-            padx=6,
-            pady=1,
-        ).pack(side=tk.LEFT, padx=(8, 0))
-
-        tk.Label(
-            brand_stack,
-            text="Real-time Gmail OTP assistant",
-            bg=_HEADER_BG,
-            fg=_FG_SUBTLE,
-            font=("Segoe UI", 8),
-        ).pack(anchor=tk.W)
+        ).pack(anchor=tk.W, pady=(1, 0))
 
         # Top-right interactive matte profile pill
         self._profile_container = tk.Frame(title_frame, bg=_HEADER_BG)
@@ -859,9 +845,74 @@ class DashboardWindow:
 
     def _build_status_tab(self, parent: tk.Frame, state: Optional[dict] = None) -> None:
         """Gmail connection status card & live Play/Pause controls."""
+        state = state or self._get_connection_state(include_accounts=False)
+        is_auth = state["connected"]
+        mode = state["mode"]
+        is_paused = self._listener is not None and self._listener.is_paused
+
+        # Hero Status Strip for immediate scannability & typographic hierarchy
+        hero = tk.Frame(
+            parent,
+            bg=_TEAL_SURFACE if (is_auth and not is_paused) else _CARD,
+            padx=16,
+            pady=13,
+            highlightbackground=_TEAL_BORDER if (is_auth and not is_paused) else _BORDER,
+            highlightthickness=1,
+        )
+        hero.pack(fill=tk.X, pady=(0, 12))
+
+        hero_bg = _TEAL_SURFACE if (is_auth and not is_paused) else _CARD
+        if not is_auth:
+            hero_title = "Ready to Connect"
+            hero_sub = "Connect your email in 30 seconds with Quick Connect or OAuth."
+            hero_fg = _FG
+            badge_text = "OFFLINE"
+            badge_bg, badge_fg = _CARD_ELEVATED, _FG_DIM
+        elif is_paused:
+            hero_title = "Listening Paused"
+            hero_sub = f"{state['email']}  •  0% idle background power"
+            hero_fg = _AMBER_TEXT
+            badge_text = "PAUSED"
+            badge_bg, badge_fg = "#2D2212", _AMBER_TEXT
+        else:
+            hero_title = "Watching for OTPs"
+            hero_sub = f"{state['email']}  •  Real-time detection active"
+            hero_fg = _AQUA
+            badge_text = "IMAP IDLE" if mode == "imap" else "PUB/SUB"
+            badge_bg, badge_fg = "#0D3B38", _AQUA
+
+        hero_left = tk.Frame(hero, bg=hero_bg)
+        hero_left.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        tk.Label(
+            hero_left,
+            text=hero_title,
+            bg=hero_bg,
+            fg=hero_fg,
+            font=("Segoe UI", 13, "bold"),
+        ).pack(anchor=tk.W)
+        tk.Label(
+            hero_left,
+            text=hero_sub,
+            bg=hero_bg,
+            fg=_FG_DIM,
+            font=("Segoe UI", 9),
+        ).pack(anchor=tk.W, pady=(2, 0))
+
+        tk.Label(
+            hero,
+            text=badge_text,
+            bg=badge_bg,
+            fg=badge_fg,
+            font=("Segoe UI Semibold", 8),
+            padx=10,
+            pady=4,
+            highlightbackground=_TEAL_BORDER if (is_auth and not is_paused) else _BORDER,
+            highlightthickness=1,
+        ).pack(side=tk.RIGHT)
+
         tk.Label(
             parent,
-            text="CONNECTION & LISTENER",
+            text="CONNECTION DETAILS",
             bg=_BG,
             fg=_FG_SUBTLE,
             font=("Segoe UI Semibold", 8),
@@ -887,7 +938,7 @@ class DashboardWindow:
                 font=("Segoe UI", 9),
                 width=20,
                 anchor="w",
-                pady=10,
+                pady=9,
             ).pack(side=tk.LEFT)
             tk.Label(
                 r,
@@ -896,15 +947,10 @@ class DashboardWindow:
                 fg=value_color,
                 font=("Segoe UI Semibold", 9),
                 anchor="w",
-                pady=10,
+                pady=9,
             ).pack(side=tk.LEFT, fill=tk.X, expand=True)
             if not last:
                 tk.Frame(card, bg=_DIVIDER, height=1).pack(fill=tk.X, padx=14)
-
-        state = state or self._get_connection_state(include_accounts=False)
-        is_auth = state["connected"]
-        mode = state["mode"]
-        is_paused = self._listener is not None and self._listener.is_paused
 
         status_text = "●  Connected" if is_auth else "○  Not Connected"
         status_color = _AQUA if is_auth else _RED
@@ -1238,87 +1284,137 @@ class DashboardWindow:
         _bind_button_hover(save_btn, _ACCENT, _ACCENT_HOVER)
 
     def _build_guide_tab(self, parent: tk.Frame) -> None:
-        """Step-by-step Quick Connect (IMAP) and Advanced Google Cloud guides."""
-        guide_text = """QUICKOTP — QUICK CONNECT GUIDE (RECOMMENDED • 30 SECONDS)
-──────────────────────────────────────────────────────────
-Runs 100% locally on your PC via direct encrypted TLS IMAP.
-No Google Cloud project or server setup required.
+        """Clean, scannable 3-step Quick Connect Setup Guide (~30 seconds)."""
+        import webbrowser
+        from src.ui.connect_dialog import GOOGLE_APP_PASSWORDS_URL
 
-  1. Enable 2-Step Verification in your Google Account security settings.
-  2. Visit: https://myaccount.google.com/apppasswords
-  3. Create an App Password named "QuickOTP" and copy the 16-char code.
-  4. Click "Quick Connect Email" on the Status tab, paste your email and
-     App Password (spaces are stripped automatically), and connect!
-  • Works for Outlook/Yahoo/custom IMAP servers too (auto-detected).
+        # Header block with strong typographic hierarchy
+        hdr = tk.Frame(parent, bg=_BG)
+        hdr.pack(fill=tk.X, pady=(2, 10))
 
-
-ADVANCED — GOOGLE CLOUD OAUTH + PUB/SUB GUIDE (OPTIONAL)
-──────────────────────────────────────────────────────────
-
-STEP 1 — Create a Google Cloud Project
-  1. Go to: https://console.cloud.google.com
-  2. Click "New Project" and give it any name.
-  3. Note your Project ID (shown on the dashboard).
-
-STEP 2 — Enable Required APIs
-  In your project, enable:
-  • Gmail API
-  • Cloud Pub/Sub API
-  (APIs & Services > Library > search & enable each)
-
-STEP 3 — Create OAuth 2.0 Credentials
-  1. APIs & Services > Credentials > Create Credentials
-  2. Choose "OAuth client ID" > Application type: "Desktop app"
-  3. Download the JSON file.
-  4. Save it as:  config/oauth_client.json  (in this app's folder)
-
-STEP 4 — Create a Pub/Sub Topic & Subscription
-  1. Pub/Sub > Topics > Create Topic
-     Name: email-otp-autofill
-  2. Pub/Sub > Subscriptions > Create Subscription
-     Name: email-otp-autofill-sub
-     Topic: projects/YOUR-PROJECT-ID/topics/email-otp-autofill
-  3. Grant Gmail permission to publish to the topic:
-     Add principal: gmail-api-push@system.gserviceaccount.com
-     Role: Pub/Sub Publisher
-
-STEP 5 — Connect QuickOTP
-  1. Click "Connect Google Account" and sign in with Google.
-  2. QuickOTP registers Gmail push notifications automatically.
-
-STEP 6 — Test It
-  Send yourself a test email containing text like:
-  "Your OTP is 482910"
-  The floating QuickOTP popup should appear within 1–2 seconds!"""
-
-        card = tk.Frame(
-            parent,
-            bg=_CARD,
-            highlightbackground=_BORDER,
-            highlightthickness=1,
-        )
-        card.pack(fill=tk.BOTH, expand=True)
-
-        text_widget = tk.Text(
-            card,
-            bg=_CARD,
+        title_line = tk.Frame(hdr, bg=_BG)
+        title_line.pack(fill=tk.X)
+        tk.Label(
+            title_line,
+            text="Quick Connect Setup Guide",
+            bg=_BG,
             fg=_FG,
-            font=("Consolas", 9),
-            bd=0,
-            highlightthickness=0,
-            wrap=tk.WORD,
-            padx=14,
-            pady=12,
-            state=tk.NORMAL,
+            font=("Segoe UI", 13, "bold"),
+        ).pack(side=tk.LEFT)
+        tk.Label(
+            title_line,
+            text="~30 SECONDS",
+            bg=_TEAL_SURFACE,
+            fg=_AQUA,
+            font=("Segoe UI Semibold", 8),
+            padx=8,
+            pady=2,
+            highlightbackground=_TEAL_BORDER,
+            highlightthickness=1,
+        ).pack(side=tk.LEFT, padx=(10, 0))
+
+        def add_step_card(
+            step_num: str,
+            title: str,
+            body: str,
+            btn_text: Optional[str] = None,
+            btn_cmd=None,
+            accent_btn: bool = False,
+        ) -> None:
+            card = tk.Frame(
+                parent,
+                bg=_CARD,
+                padx=14,
+                pady=11,
+                highlightbackground=_BORDER,
+                highlightthickness=1,
+            )
+            card.pack(fill=tk.X, pady=(0, 9))
+
+            row = tk.Frame(card, bg=_CARD)
+            row.pack(fill=tk.X)
+
+            badge = tk.Label(
+                row,
+                text=step_num,
+                bg=_ACCENT,
+                fg="#0D1219",
+                font=("Segoe UI", 9, "bold"),
+                width=3,
+                pady=3,
+            )
+            badge.pack(side=tk.LEFT, anchor=tk.N, padx=(0, 12), pady=(1, 0))
+
+            body_col = tk.Frame(row, bg=_CARD)
+            body_col.pack(side=tk.LEFT, fill=tk.X, expand=True)
+
+            tk.Label(
+                body_col,
+                text=title,
+                bg=_CARD,
+                fg=_FG,
+                font=("Segoe UI Semibold", 10),
+                anchor="w",
+            ).pack(fill=tk.X)
+            tk.Label(
+                body_col,
+                text=body,
+                bg=_CARD,
+                fg="#CBD5E1",
+                font=("Segoe UI", 9),
+                justify=tk.LEFT,
+                wraplength=540,
+                anchor="w",
+            ).pack(fill=tk.X, pady=(2, 0))
+
+            if btn_text and btn_cmd:
+                b_bg = _ACCENT if accent_btn else _CARD_ELEVATED
+                b_fg = "#0D1219" if accent_btn else _AQUA
+                b_hover = _ACCENT_HOVER if accent_btn else "#283548"
+                btn = tk.Button(
+                    body_col,
+                    text=btn_text,
+                    bg=b_bg,
+                    fg=b_fg,
+                    font=("Segoe UI Semibold", 8),
+                    bd=0,
+                    highlightthickness=1,
+                    highlightbackground=_TEAL_BORDER if not accent_btn else _ACCENT,
+                    padx=10,
+                    pady=4,
+                    cursor="hand2",
+                    activebackground=b_hover,
+                    activeforeground=_FG,
+                    command=btn_cmd,
+                )
+                btn.pack(anchor=tk.W, pady=(7, 0))
+                _bind_button_hover(btn, b_bg, b_hover)
+
+        add_step_card(
+            "01",
+            "Turn On 2-Step Verification & Create an App Password",
+            "Open Google Account → Security and make sure 2-Step Verification is ON. "
+            "Then open App passwords, enter a name like \"QuickOTP\", click Create, and copy the code. "
+            "(An App Password is a separate app-only code from Google — not your main password — and can be revoked anytime.)",
+            btn_text="Open Google App Passwords ↗",
+            btn_cmd=lambda: webbrowser.open(GOOGLE_APP_PASSWORDS_URL),
         )
-        text_widget.insert("1.0", guide_text)
-        text_widget.configure(state=tk.DISABLED)
-
-        scrollbar = tk.Scrollbar(card, command=text_widget.yview)
-        text_widget.configure(yscrollcommand=scrollbar.set)
-
-        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
-        text_widget.pack(fill=tk.BOTH, expand=True)
+        add_step_card(
+            "02",
+            "Connect in QuickOTP",
+            "Click Open Quick Connect below, enter your email address, paste the App Password "
+            "(spaces are handled automatically and major email providers are detected automatically), "
+            "and click Test & Connect Account.",
+            btn_text="⚡  Open Quick Connect",
+            btn_cmd=lambda: self._handle_open_connect_dialog("quick"),
+            accent_btn=True,
+        )
+        add_step_card(
+            "03",
+            "Automatic OTP Detection",
+            "Once connected, newly arrived unseen emails with OTP codes trigger the popup and autofill "
+            "automatically while older emails are ignored.",
+        )
 
     def _register_startup(self) -> None:
         """Register QuickOTP to run silently at Windows startup via the registry."""
