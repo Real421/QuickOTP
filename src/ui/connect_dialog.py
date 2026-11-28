@@ -1,11 +1,10 @@
 """
-ui/connect_dialog.py — Matte Charcoal + Teal Quick Connect & OAuth Dialog
-==========================================================================
-Presents a clean, high-contrast desktop modal for connecting an email account:
-  - Quick Connect (Recommended): Email + App Password over direct TLS IMAP
-    with whitespace stripping, Show/Hide password toggle, domain auto-detection,
-    background thread validation (zero UI freezes), and concise 3-step guide.
-  - Advanced (Google Cloud OAuth): Launches the existing OAuth sign-in flow.
+ui/connect_dialog.py — Matte Charcoal + Teal Quick Connect Dialog
+==================================================================
+Presents a clean, high-contrast desktop modal for Quick Connect
+(Email + App Password over direct TLS IMAP) with whitespace stripping,
+Show/Hide password toggle, domain auto-detection, background thread
+validation (zero UI freezes), and concise 3-step App Password guide.
 """
 
 from __future__ import annotations
@@ -72,7 +71,6 @@ class ConnectDialog:
         self._testing_lock = threading.Lock()
         self._is_testing = False
         self._result_queue: queue.SimpleQueue = queue.SimpleQueue()
-        self._active_tab = self._initial_tab
         self._show_password = False
         self._advanced_server_open = False
         self._host_manually_edited = False
@@ -89,10 +87,6 @@ class ConnectDialog:
         self._status_frame: Optional[tk.Frame] = None
         self._status_lbl: Optional[tk.Label] = None
         self._submit_btn: Optional[tk.Button] = None
-        self._tab_quick_btn: Optional[tk.Button] = None
-        self._tab_oauth_btn: Optional[tk.Button] = None
-        self._body_quick: Optional[tk.Frame] = None
-        self._body_oauth: Optional[tk.Frame] = None
 
     def is_open(self) -> bool:
         return self._win is not None and self._win.winfo_exists()
@@ -133,7 +127,6 @@ class ConnectDialog:
         self._port_var = tk.StringVar(value=str(init_port))
 
         self._build_ui(win)
-        self._switch_tab(self._initial_tab)
 
         win.update_idletasks()
         w = 500
@@ -192,52 +185,10 @@ class ConnectDialog:
 
         tk.Frame(win, bg=_BORDER, height=1).pack(fill=tk.X)
 
-        # Segmented Mode Tabs
-        seg_wrap = tk.Frame(win, bg=_BG, padx=22, pady=14)
-        seg_wrap.pack(fill=tk.X)
-        seg_bar = tk.Frame(
-            seg_wrap,
-            bg=_CARD,
-            padx=4,
-            pady=4,
-            highlightbackground=_BORDER,
-            highlightthickness=1,
-        )
-        seg_bar.pack(fill=tk.X)
-
-        self._tab_quick_btn = tk.Button(
-            seg_bar,
-            text="Quick Connect  •  Recommended",
-            font=("Segoe UI Semibold", 9),
-            bd=0,
-            highlightthickness=0,
-            pady=7,
-            cursor="hand2",
-            command=lambda: self._switch_tab("quick"),
-        )
-        self._tab_quick_btn.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 3))
-
-        self._tab_oauth_btn = tk.Button(
-            seg_bar,
-            text="Advanced (Google Cloud)",
-            font=("Segoe UI Semibold", 9),
-            bd=0,
-            highlightthickness=0,
-            pady=7,
-            cursor="hand2",
-            command=lambda: self._switch_tab("oauth"),
-        )
-        self._tab_oauth_btn.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(3, 0))
-
-        # Content area
-        content = tk.Frame(win, bg=_BG, padx=22)
-        content.pack(fill=tk.BOTH, expand=True, pady=(0, 18))
-
-        self._body_quick = tk.Frame(content, bg=_BG)
-        self._build_quick_tab(self._body_quick)
-
-        self._body_oauth = tk.Frame(content, bg=_BG)
-        self._build_oauth_tab(self._body_oauth)
+        # Direct Quick Connect content area (no mode tabs)
+        content = tk.Frame(win, bg=_BG, padx=22, pady=16)
+        content.pack(fill=tk.BOTH, expand=True)
+        self._build_quick_tab(content)
 
     def _build_quick_tab(self, parent: tk.Frame) -> None:
         # Concise 3-step App Password micro-guide card
@@ -483,95 +434,9 @@ class ConnectDialog:
         )
         self._submit_btn.pack(side=tk.RIGHT)
 
-    def _build_oauth_tab(self, parent: tk.Frame) -> None:
-        card = tk.Frame(
-            parent,
-            bg=_CARD,
-            padx=18,
-            pady=16,
-            highlightbackground=_BORDER,
-            highlightthickness=1,
-        )
-        card.pack(fill=tk.X)
-
-        tk.Label(
-            card,
-            text="Google Cloud OAuth + Pub/Sub (Advanced)",
-            bg=_CARD,
-            fg=_FG,
-            font=("Segoe UI Semibold", 10),
-        ).pack(anchor=tk.W)
-        tk.Label(
-            card,
-            text=(
-                "Use this mode if you have configured your own Google Cloud project,\n"
-                "Pub/Sub topic/subscription, and config/oauth_client.json.\n"
-                "Google will open your browser and require account verification."
-            ),
-            bg=_CARD,
-            fg=_FG_DIM,
-            font=("Segoe UI", 9),
-            justify=tk.LEFT,
-        ).pack(anchor=tk.W, pady=(6, 14))
-
-        btn_row = tk.Frame(card, bg=_CARD)
-        btn_row.pack(fill=tk.X)
-
-        oauth_btn = tk.Button(
-            btn_row,
-            text="🌐  Sign In with Google (OAuth)",
-            bg=_ACCENT,
-            fg="#0D1219",
-            font=("Segoe UI Semibold", 10),
-            bd=0,
-            highlightthickness=0,
-            padx=18,
-            pady=9,
-            cursor="hand2",
-            activebackground=_ACCENT_HOVER,
-            activeforeground="white",
-            command=self._on_trigger_oauth,
-        )
-        oauth_btn.pack(side=tk.LEFT)
-
-        cancel_btn = tk.Button(
-            btn_row,
-            text="Cancel",
-            bg=_CARD_ELEVATED,
-            fg=_FG_DIM,
-            font=("Segoe UI", 9),
-            bd=0,
-            highlightthickness=1,
-            highlightbackground=_BORDER,
-            padx=14,
-            pady=9,
-            cursor="hand2",
-            command=self.close,
-        )
-        cancel_btn.pack(side=tk.RIGHT)
-
     # ------------------------------------------------------------------
     # Behavior & State Helpers
     # ------------------------------------------------------------------
-
-    def _switch_tab(self, tab: str) -> None:
-        self._active_tab = tab
-        if self._body_quick and self._body_oauth:
-            self._body_quick.pack_forget()
-            self._body_oauth.pack_forget()
-            if tab == "quick":
-                self._body_quick.pack(fill=tk.BOTH, expand=True)
-            else:
-                self._body_oauth.pack(fill=tk.BOTH, expand=True)
-
-        if self._tab_quick_btn and self._tab_oauth_btn:
-            if tab == "quick":
-                self._tab_quick_btn.configure(bg=_CARD_ELEVATED, fg=_AQUA)
-                self._tab_oauth_btn.configure(bg=_CARD, fg=_FG_DIM)
-            else:
-                self._tab_quick_btn.configure(bg=_CARD, fg=_FG_DIM)
-                self._tab_oauth_btn.configure(bg=_CARD_ELEVATED, fg=_AQUA)
-        self._resize_to_fit()
 
     def _resize_to_fit(self) -> None:
         if not self.is_open():
@@ -728,9 +593,3 @@ class ConnectDialog:
             return
 
         self.close()
-
-    def _on_trigger_oauth(self) -> None:
-        cb = self._on_oauth_connect
-        self.close()
-        if cb:
-            cb()
