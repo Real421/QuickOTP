@@ -9,6 +9,7 @@ Color Palette:
 from __future__ import annotations
 import io
 import logging
+import sys
 from pathlib import Path
 from typing import Optional
 
@@ -27,7 +28,7 @@ TEXT_SECONDARY = "#9CA3AF"
 AMBER_PAUSED = "#F59E0B"
 RED_DISCONNECTED = "#F87171"
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+PROJECT_ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent.parent))
 ICONS_DIR = PROJECT_ROOT / "assets" / "icons"
 APP_ICON_ICO = ICONS_DIR / "app_icon.ico"
 APP_LOGO_PNG = ICONS_DIR / "quickotp_logo.png"

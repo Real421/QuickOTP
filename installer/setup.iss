@@ -3,11 +3,11 @@
 ; Compile with: Inno Setup Compiler (https://jrsoftware.org/isinfo.php)
 ; ======================================================
 
-#define AppName "Email OTP Autofill"
+#define AppName "QuickOTP"
 #define AppVersion "1.0.0"
-#define AppPublisher "Email OTP Autofill"
-#define AppURL "https://github.com/yourusername/email-otp-autofill"
-#define AppExeName "EmailOTPAutofill.exe"
+#define AppPublisher "QuickOTP"
+#define AppURL "https://github.com/Real421/QuickOTP"
+#define AppExeName "QuickOTP.exe"
 
 [Setup]
 AppId={{A1B2C3D4-E5F6-7890-ABCD-EF1234567890}
@@ -23,7 +23,7 @@ AllowNoIcons=yes
 ; Require Windows 10 or later
 MinVersion=10.0.10240
 OutputDir=installer\output
-OutputBaseFilename=EmailOTPAutofill_Setup_v{#AppVersion}
+OutputBaseFilename=QuickOTP_Setup_v{#AppVersion}
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
@@ -46,8 +46,8 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Name: "startupicon"; Description: "Launch automatically when Windows starts"; GroupDescription: "Windows Startup"
 
 [Files]
-; Main application bundle (produced by PyInstaller)
-Source: "dist\EmailOTPAutofill\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+; Standalone executable produced by PyInstaller
+Source: "dist\QuickOTP.exe"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\{#AppName}";       Filename: "{app}\{#AppExeName}"

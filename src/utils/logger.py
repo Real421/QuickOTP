@@ -9,6 +9,7 @@ Rules:
 
 import logging
 import logging.handlers
+import os
 import re
 import sys
 from pathlib import Path
@@ -16,7 +17,10 @@ from pathlib import Path
 # Match common OTP patterns (4-8 consecutive digits) for redaction
 _OTP_PATTERN = re.compile(r'\b\d{4,8}\b')
 
-LOG_DIR = Path(__file__).resolve().parent.parent.parent / "logs"
+if getattr(sys, "frozen", False):
+    LOG_DIR = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "QuickOTP" / "logs"
+else:
+    LOG_DIR = Path(__file__).resolve().parent.parent.parent / "logs"
 LOG_DIR.mkdir(parents=True, exist_ok=True)
 LOG_FILE = LOG_DIR / "app.log"
 

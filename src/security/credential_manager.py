@@ -21,6 +21,8 @@ _SERVICE_NAME = "EmailOTPAutofill"
 _TOKEN_KEY = "gmail_oauth_token"
 _ACCOUNTS_KEY = "gmail_oauth_accounts"
 _CLIENT_KEY = "gmail_oauth_client"
+_IMAP_CRED_KEY = "imap_credentials"
+_IMAP_ACCOUNTS_KEY = "imap_accounts"
 
 
 def _account_key(email: str) -> str:
@@ -203,3 +205,181 @@ def load_client_secrets() -> Optional[tuple[str, str]]:
         return data["client_id"], data["client_secret"]
     except (json.JSONDecodeError, KeyError):
         return None
+
+
+# ------------------------------------------------------------------
+# Quick Connect (IMAP + App Password) Credentials
+# ------------------------------------------------------------------
+
+
+def strip_app_password(raw: str) -> str:
+    """Remove all whitespace (spaces, tabs, newlines) from a pasted App Password."""
+    return "".join((raw or "").split())
+
+
+def _imap_account_key(email: str) -> str:
+    return f"imap_credentials:{email.strip().lower()}"
+
+
+def _save_imap_accounts_index(kr, emails: list[str]) -> None:
+    deduped = list(dict.fromkeys(e.strip().lower() for e in emails if e and e.strip()))
+    kr.set_password(_SERVICE_NAME, _IMAP_ACCOUNTS_KEY, json.dumps(deduped))
+
+
+def list_imap_accounts() -> list[str]:
+    """Return all IMAP email addresses stored in Windows Credential Manager."""
+    try:
+        kr = _get_keyring()
+    except Exception as exc:
+        logger.debug("Keyring unavailable while listing IMAP accounts: %s", exc)
+        return []
+
+    accounts: list[str] = []
+    try:
+        raw = kr.get_password(_SERVICE_NAME, _IMAP_ACCOUNTS_KEY)
+    except Exception as exc:
+        logger.debug("Failed reading IMAP accounts index from Credential Manager: %s", exc)
+        raw = None
+    if raw:
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, list):
+                accounts = [str(e).strip().lower() for e in parsed if str(e).strip()]
+        except json.JSONDecodeError:
+            accounts = []
+
+    try:
+        active_raw = kr.get_password(_SERVICE_NAME, _IMAP_CRED_KEY)
+    except Exception:
+        active_raw = None
+    if active_raw:
+        try:
+            active_email = (json.loads(active_raw).get("email") or "").strip().lower()
+            if active_email and active_email not in accounts:
+                accounts.append(active_email)
+        except json.JSONDecodeError:
+            pass
+    return list(dict.fromkeys(accounts))
+
+
+def store_imap_credentials(
+    email: str,
+    app_password: str,
+    imap_host: str = "imap.gmail.com",
+    imap_port: int = 993,
+) -> None:
+    """
+    Encrypt & store Quick Connect IMAP credentials in Windows Credential Manager.
+    Kept completely separate from Google Cloud OAuth tokens.
+    """
+    norm_email = (email or "").strip().lower()
+    if not norm_email:
+        raise ValueError("Email address is required")
+    clean_password = strip_app_password(app_password)
+    if not clean_password:
+        raise ValueError("App Password is required")
+
+    host = (imap_host or "imap.gmail.com").strip().lower()
+    try:
+        port = int(imap_port or 993)
+    except (TypeError, ValueError):
+        port = 993
+
+    payload = json.dumps({
+        "email": norm_email,
+        "app_password": clean_password,
+        "imap_host": host,
+        "imap_port": port,
+    })
+
+    kr = _get_keyring()
+    kr.set_password(_SERVICE_NAME, _imap_account_key(norm_email), payload)
+    kr.set_password(_SERVICE_NAME, _IMAP_CRED_KEY, payload)
+
+    accounts = list_imap_accounts()
+    if norm_email not in accounts:
+        accounts.append(norm_email)
+    _save_imap_accounts_index(kr, accounts)
+    logger.info("IMAP credentials stored securely in Credential Manager for '%s'", norm_email)
+
+
+def load_imap_credentials(email: Optional[str] = None) -> Optional[dict]:
+    """
+    Load stored IMAP credentials (returns dict with email, app_password, imap_host, imap_port)
+    or None if no credentials exist or keyring access is denied.
+    """
+    try:
+        kr = _get_keyring()
+        raw = None
+        if email and email.strip():
+            norm_email = email.strip().lower()
+            raw = kr.get_password(_SERVICE_NAME, _imap_account_key(norm_email))
+            if raw is None:
+                active_raw = kr.get_password(_SERVICE_NAME, _IMAP_CRED_KEY)
+                if active_raw:
+                    try:
+                        data = json.loads(active_raw)
+                        if (data.get("email") or "").strip().lower() == norm_email:
+                            raw = active_raw
+                    except json.JSONDecodeError:
+                        pass
+        else:
+            raw = kr.get_password(_SERVICE_NAME, _IMAP_CRED_KEY)
+            if raw is None:
+                accounts = list_imap_accounts()
+                if accounts:
+                    raw = kr.get_password(_SERVICE_NAME, _imap_account_key(accounts[0]))
+    except Exception as exc:
+        logger.debug("Could not read IMAP credentials from Credential Manager: %s", exc)
+        return None
+
+    if raw is None:
+        return None
+    try:
+        data = json.loads(raw)
+        if not data.get("email") or not data.get("app_password"):
+            return None
+        return {
+            "email": str(data["email"]).strip().lower(),
+            "app_password": strip_app_password(str(data["app_password"])),
+            "imap_host": str(data.get("imap_host") or "imap.gmail.com").strip().lower(),
+            "imap_port": int(data.get("imap_port") or 993),
+        }
+    except (json.JSONDecodeError, TypeError, ValueError):
+        logger.warning("Corrupted IMAP credential entry in Credential Manager; ignoring")
+        return None
+
+
+def delete_imap_credentials(email: Optional[str] = None) -> None:
+    """Remove stored IMAP credentials (per email or active slot) from Credential Manager."""
+    kr = _get_keyring()
+    if email and email.strip():
+        norm_email = email.strip().lower()
+        try:
+            kr.delete_password(_SERVICE_NAME, _imap_account_key(norm_email))
+        except Exception:
+            pass
+        accounts = [a for a in list_imap_accounts() if a != norm_email]
+        try:
+            _save_imap_accounts_index(kr, accounts)
+        except Exception:
+            pass
+        active_raw = kr.get_password(_SERVICE_NAME, _IMAP_CRED_KEY)
+        if active_raw is not None:
+            try:
+                active_email = (json.loads(active_raw).get("email") or "").strip().lower()
+                if not active_email or active_email == norm_email:
+                    kr.delete_password(_SERVICE_NAME, _IMAP_CRED_KEY)
+            except Exception:
+                try:
+                    kr.delete_password(_SERVICE_NAME, _IMAP_CRED_KEY)
+                except Exception:
+                    pass
+        logger.info("IMAP credentials deleted for '%s'", norm_email)
+        return
+
+    try:
+        kr.delete_password(_SERVICE_NAME, _IMAP_CRED_KEY)
+        logger.info("Active IMAP credentials deleted from Credential Manager")
+    except Exception:
+        pass

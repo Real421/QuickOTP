@@ -62,6 +62,7 @@ class TrayApp:
 
         self._tray_icon = None
         self._dashboard = None
+        self._connect_dialog = None
         self._listener = None
         self._op_lock = threading.Lock()
         self._op_in_progress: bool = False
@@ -127,6 +128,13 @@ class TrayApp:
     def _is_paused(self) -> bool:
         return self._listener is not None and self._listener.is_paused
 
+    def _connection_state(self, include_accounts: bool = False) -> dict:
+        from src.core.listener_coordinator import get_connection_state
+        return get_connection_state(self._config, self._auth, include_accounts=include_accounts)
+
+    def _is_connected(self) -> bool:
+        return self._connection_state(include_accounts=False)["connected"]
+
     # ------------------------------------------------------------------
     # Public API
     # ------------------------------------------------------------------
@@ -181,7 +189,7 @@ class TrayApp:
 
             icon_image = self._create_tray_icon_image(
                 paused=self._is_paused(),
-                connected=self._auth.is_authenticated(),
+                connected=self._is_connected(),
             )
             menu = pystray.Menu(
                 pystray.MenuItem(self._get_status_label, None, enabled=False),
@@ -189,7 +197,7 @@ class TrayApp:
                 pystray.MenuItem(
                     self._get_pause_label,
                     self._on_menu_pause_toggle,
-                    visible=lambda item: self._auth.is_authenticated(),
+                    visible=lambda item: self._is_connected(),
                 ),
                 pystray.MenuItem("📊 Dashboard", self._on_menu_dashboard, default=True),
                 pystray.MenuItem("⚙️  Settings", self._on_menu_settings),
@@ -197,12 +205,12 @@ class TrayApp:
                 pystray.MenuItem(
                     "🔗 Connect Gmail",
                     self._on_menu_connect,
-                    visible=lambda item: not self._auth.is_authenticated(),
+                    visible=lambda item: not self._is_connected(),
                 ),
                 pystray.MenuItem(
                     "🔄 Switch Gmail Account",
                     self._on_menu_switch_account,
-                    visible=lambda item: self._auth.is_authenticated(),
+                    visible=lambda item: self._is_connected(),
                 ),
                 pystray.MenuItem(
                     "✕ Cancel Pending Sign-In",
@@ -212,7 +220,7 @@ class TrayApp:
                 pystray.MenuItem(
                     "🔓 Disconnect Gmail",
                     self._on_menu_disconnect,
-                    visible=lambda item: self._auth.is_authenticated(),
+                    visible=lambda item: self._is_connected(),
                 ),
                 pystray.Menu.SEPARATOR,
                 pystray.MenuItem("❌ Quit", self._on_menu_quit),
@@ -244,21 +252,25 @@ class TrayApp:
         return render_quickotp_image(size=64, paused=paused, connected=connected)
 
     def _get_status_label(self, item=None) -> str:
-        if not self._auth.is_authenticated():
+        state = self._connection_state()
+        if not state["connected"]:
             return "QuickOTP — Not connected"
+        email = state["email"]
         if self._is_paused():
-            return f"QuickOTP • Paused ({self._auth.get_user_email()})"
-        return f"QuickOTP • Watching ({self._auth.get_user_email()})"
+            return f"QuickOTP • Paused ({email})"
+        return f"QuickOTP • Watching ({email})"
 
     def _get_pause_label(self, item=None) -> str:
         return "▶️ Resume Listening" if self._is_paused() else "⏸️ Pause Listening"
 
     def _get_tooltip_text(self) -> str:
-        if not self._auth.is_authenticated():
+        state = self._connection_state()
+        if not state["connected"]:
             return "QuickOTP — Not connected"
+        email = state["email"]
         if self._is_paused():
-            return f"QuickOTP — Paused ({self._auth.get_user_email()})"
-        return f"QuickOTP — Watching ({self._auth.get_user_email()})"
+            return f"QuickOTP — Paused ({email})"
+        return f"QuickOTP — Watching ({email})"
 
     # ------------------------------------------------------------------
     # Private — Tray Menu Callbacks
@@ -313,9 +325,57 @@ class TrayApp:
         self._refresh_dashboard()
         return cancelled
 
-    def switch_to_saved_account(self, email: str, on_result=None) -> bool:
+    def open_connect_dialog(self, initial_tab: str = "quick") -> None:
+        """Open (or focus) the matte Quick Connect + Advanced OAuth modal dialog."""
+        from src.ui.connect_dialog import ConnectDialog
+
+        if self._connect_dialog and self._connect_dialog.is_open():
+            self._connect_dialog.focus()
+            return
+
+        parent = (
+            self._dashboard._window
+            if self._dashboard and self._dashboard.is_open()
+            else self._root
+        )
+        self._connect_dialog = ConnectDialog(
+            parent=parent,
+            on_quick_connect=self.connect_imap_account,
+            on_oauth_connect=self.connect_account,
+            initial_tab=initial_tab,
+        )
+        self._connect_dialog.show()
+
+    def connect_imap_account(
+        self,
+        email: str,
+        app_password: str,
+        imap_host: str = "imap.gmail.com",
+        imap_port: int = 993,
+    ) -> None:
+        """Store verified Quick Connect IMAP credentials and activate IMAP listening."""
+        from src.security.credential_manager import store_imap_credentials
+
+        norm_email = email.strip().lower()
+        store_imap_credentials(norm_email, app_password, imap_host=imap_host, imap_port=imap_port)
+        self._config.auth_mode = "imap"
+        self._config.imap_email = norm_email
+        self._config.imap_host = imap_host
+        self._config.imap_port = int(imap_port or 993)
+        self._config.save()
+
+        if self._listener is not None:
+            self._listener.reset_watch()
+            if self._listener.is_paused:
+                self._listener.resume()
+
+        self._update_tray_tooltip()
+        self._refresh_dashboard()
+        logger.info("Quick Connect IMAP account activated for '%s'", norm_email)
+
+    def switch_to_saved_account(self, email: str, on_result=None, backend: Optional[str] = None) -> bool:
         """
-        Switch to a previously authenticated account on a background worker thread,
+        Switch to a previously authenticated IMAP or OAuth account on a background worker thread,
         then marshal UI updates and optional `on_result(ok, email)` to the main thread.
         """
         if not self._begin_op(f"Switching to {email}...", cancel_pending_oauth=True):
@@ -326,7 +386,30 @@ class TrayApp:
         def _worker():
             ok = False
             try:
-                ok = self._auth.switch_to_account(email)
+                from src.security.credential_manager import load_imap_credentials, store_imap_credentials
+
+                norm = (email or "").strip().lower()
+                imap_creds = load_imap_credentials(norm) if backend != "oauth" else None
+                if backend == "imap" or (backend is None and imap_creds is not None):
+                    if imap_creds:
+                        store_imap_credentials(
+                            imap_creds["email"],
+                            imap_creds["app_password"],
+                            imap_host=imap_creds["imap_host"],
+                            imap_port=imap_creds["imap_port"],
+                        )
+                        self._config.auth_mode = "imap"
+                        self._config.imap_email = imap_creds["email"]
+                        self._config.imap_host = imap_creds["imap_host"]
+                        self._config.imap_port = imap_creds["imap_port"]
+                        self._config.save()
+                        ok = True
+                else:
+                    ok = self._auth.switch_to_account(email)
+                    if ok:
+                        self._config.auth_mode = "oauth"
+                        self._config.save()
+
                 if ok and self._listener is not None:
                     self._listener.reset_watch()
                     if self._listener.is_paused:
@@ -344,8 +427,8 @@ class TrayApp:
         threading.Thread(target=_worker, name="SwitchAccountWorker", daemon=True).start()
         return True
 
-    def sign_out_account(self, email: Optional[str] = None, on_result=None) -> None:
-        """Remove account token + revoke over HTTP on a background worker thread."""
+    def sign_out_account(self, email: Optional[str] = None, on_result=None, backend: Optional[str] = None) -> None:
+        """Remove active IMAP or OAuth credentials on a background worker thread."""
         if not self._begin_op("Signing out...", cancel_pending_oauth=True):
             return
 
@@ -353,8 +436,26 @@ class TrayApp:
 
         def _worker():
             try:
-                self._auth.sign_out(email=email)
-                if self._listener is not None and not self._auth.is_authenticated():
+                from src.security.credential_manager import delete_imap_credentials
+
+                state = self._connection_state()
+                target_mode = backend or state["mode"]
+                target_email = email or state["email"]
+
+                if target_mode == "imap":
+                    delete_imap_credentials(target_email or None)
+                    if (self._config.imap_email or "").strip().lower() == (target_email or "").strip().lower():
+                        self._config.imap_email = ""
+                    if self._config.auth_mode == "imap":
+                        self._config.auth_mode = "auto"
+                    self._config.save()
+                else:
+                    self._auth.sign_out(email=target_email)
+                    if self._config.auth_mode == "oauth":
+                        self._config.auth_mode = "auto"
+                        self._config.save()
+
+                if self._listener is not None:
                     self._listener.reset_watch()
             except Exception as exc:
                 logger.error("Error signing out account: %s", exc, exc_info=True)
@@ -384,11 +485,11 @@ class TrayApp:
         self._run_on_ui(lambda: self._open_dashboard(tab_index=2))
 
     def _on_menu_connect(self, icon=None, item=None) -> None:
-        self.connect_account()
+        self._run_on_ui(lambda: self.open_connect_dialog("quick"))
 
     def _on_menu_switch_account(self, icon=None, item=None) -> None:
-        logger.info("Switching Gmail account via browser sign-in")
-        self.connect_account()
+        logger.info("Opening Connect / Switch Email dialog from tray")
+        self._run_on_ui(lambda: self.open_connect_dialog("quick"))
 
     def _on_menu_cancel_auth(self, icon=None, item=None) -> None:
         logger.info("Cancel pending sign-in requested from tray menu")
@@ -407,6 +508,8 @@ class TrayApp:
         try:
             if success:
                 logger.info("Authentication successful")
+                self._config.auth_mode = "oauth"
+                self._config.save()
                 if self._listener is not None:
                     self._listener.reset_watch()
                     if self._listener.is_paused:
@@ -422,11 +525,20 @@ class TrayApp:
 
     def _update_tray_tooltip(self) -> None:
         if self._tray_icon:
+            state = self._connection_state(include_accounts=False)
+            connected = state["connected"]
+            email = state["email"]
+            paused = self._is_paused()
             self._tray_icon.icon = self._create_tray_icon_image(
-                paused=self._is_paused(),
-                connected=self._auth.is_authenticated(),
+                paused=paused,
+                connected=connected,
             )
-            self._tray_icon.title = self._get_tooltip_text()
+            if not connected:
+                self._tray_icon.title = "QuickOTP — Not connected"
+            elif paused:
+                self._tray_icon.title = f"QuickOTP — Paused ({email})"
+            else:
+                self._tray_icon.title = f"QuickOTP — Watching ({email})"
             try:
                 self._tray_icon.update_menu()
             except Exception:
@@ -460,6 +572,8 @@ class TrayApp:
             on_switch_saved_account=self.switch_to_saved_account,
             on_sign_out=self.sign_out_account,
             on_get_busy_state=self.get_busy_state,
+            on_open_connect_dialog=self.open_connect_dialog,
+            on_quick_connect=self.connect_imap_account,
         )
         self._dashboard.show(tab_index=tab_index)
         self._dashboard.focus()

@@ -20,7 +20,7 @@ from src.utils.logger import setup_logging
 from src.utils.config import AppConfig
 from src.utils.single_instance import SingleInstanceGuard
 from src.core.auth_manager import AuthManager
-from src.core.pubsub_listener import PubSubListener
+from src.core.listener_coordinator import DualModeListener
 from src.core.otp_parser import OTPParser
 from src.ui.tray_app import TrayApp
 
@@ -48,18 +48,18 @@ def main() -> None:
     tray = TrayApp(config, auth_manager, otp_parser)
     instance_guard.start_activation_listener(tray.bring_dashboard_to_front)
 
-    # Pub/Sub listener runs in a daemon thread; it calls tray.on_otp_detected()
-    listener = PubSubListener(config, auth_manager, otp_parser,
-                              on_otp_callback=tray.on_otp_detected)
+    # Dual-mode listener runs IMAP IDLE & Pub/Sub StreamingPull under one coordinator
+    listener = DualModeListener(config, auth_manager, otp_parser,
+                                on_otp_callback=tray.on_otp_detected)
     tray.set_listener(listener)
 
     listener_thread = threading.Thread(
         target=listener.run,
-        name="PubSubListener",
+        name="ListenerCoordinator",
         daemon=True,
     )
     listener_thread.start()
-    logger.info("PubSub listener thread started")
+    logger.info("Dual-mode listener thread started (active mode=%s)", listener.active_mode())
 
     try:
         tray.run()  # Blocks until user quits

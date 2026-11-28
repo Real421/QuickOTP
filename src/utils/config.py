@@ -8,13 +8,18 @@ Windows Credential Manager — never in this file or any JSON on disk.
 from __future__ import annotations
 import json
 import logging
+import os
+import sys
 from pathlib import Path
 from dataclasses import dataclass, field, asdict
 
 logger = logging.getLogger(__name__)
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
-CONFIG_DIR = PROJECT_ROOT / "config"
+if getattr(sys, "frozen", False):
+    CONFIG_DIR = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "QuickOTP" / "config"
+else:
+    CONFIG_DIR = PROJECT_ROOT / "config"
 CONFIG_FILE = CONFIG_DIR / "app_settings.json"
 CONFIG_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -29,6 +34,12 @@ class AppConfig:
     VERSION: str = "1.0.0"
 
     # --- Gmail / Pub/Sub ---
+    # Active login backend: "auto" (prefers IMAP if configured, else OAuth), "imap", or "oauth"
+    auth_mode: str = "auto"
+    # Quick Connect (IMAP) account address & server settings (App Password lives in Windows Credential Manager)
+    imap_email: str = ""
+    imap_host: str = "imap.gmail.com"
+    imap_port: int = 993
     # The user's Gmail address (populated after first auth)
     gmail_address: str = ""
     # Google Cloud project ID (populated during setup)

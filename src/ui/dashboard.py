@@ -66,6 +66,8 @@ class DashboardWindow:
         on_switch_saved_account: Optional[Callable[..., bool]] = None,
         on_sign_out: Optional[Callable[..., None]] = None,
         on_get_busy_state: Optional[Callable[[], tuple[bool, str]]] = None,
+        on_open_connect_dialog: Optional[Callable[[str], None]] = None,
+        on_quick_connect: Optional[Callable[..., None]] = None,
     ):
         self._parent = parent
         self._config = config
@@ -78,6 +80,8 @@ class DashboardWindow:
         self._on_switch_saved_cb = on_switch_saved_account
         self._on_sign_out_cb = on_sign_out
         self._on_get_busy_state = on_get_busy_state
+        self._on_open_connect_dialog_cb = on_open_connect_dialog
+        self._on_quick_connect_cb = on_quick_connect
 
         self._window: Optional[tk.Toplevel] = None
         self._notebook = None
@@ -87,9 +91,14 @@ class DashboardWindow:
         self._history_tab: Optional[tk.Frame] = None
         self._tooltip_win: Optional[tk.Toplevel] = None
         self._dropdown_win: Optional[tk.Toplevel] = None
+        self._connect_dialog = None
         self._local_busy: bool = False
         self._local_busy_msg: str = ""
         self._header_logo_img = None
+
+    def _get_connection_state(self, include_accounts: bool = False) -> dict:
+        from src.core.listener_coordinator import get_connection_state
+        return get_connection_state(self._config, self._auth, include_accounts=include_accounts)
 
     def _is_authenticating(self) -> bool:
         return getattr(self._auth, "is_authenticating", False) is True
@@ -156,14 +165,15 @@ class DashboardWindow:
         try:
             self._close_dropdown()
             self._hide_tooltip()
+            state = self._get_connection_state(include_accounts=False)
             if self._profile_container is not None:
                 for child in self._profile_container.winfo_children():
                     child.destroy()
-                self._build_profile_pill(self._profile_container)
+                self._build_profile_pill(self._profile_container, state=state)
             if self._status_tab is not None:
                 for child in self._status_tab.winfo_children():
                     child.destroy()
-                self._build_status_tab(self._status_tab)
+                self._build_status_tab(self._status_tab, state=state)
             if self._history_tab is not None:
                 for child in self._history_tab.winfo_children():
                     child.destroy()
@@ -306,9 +316,10 @@ class DashboardWindow:
     # Top-Right Matte Profile Avatar Pill, Hover Tooltip & Dropdown
     # ------------------------------------------------------------------
 
-    def _build_profile_pill(self, parent: tk.Frame) -> None:
-        is_auth = self._auth.is_authenticated()
-        email = self._auth.get_user_email() if is_auth else ""
+    def _build_profile_pill(self, parent: tk.Frame, state: Optional[dict] = None) -> None:
+        state = state or self._get_connection_state(include_accounts=False)
+        is_auth = state["connected"]
+        email = state["email"]
         initial = email[0].upper() if email else "?"
         display_name = email if len(email) <= 26 else f"{email[:23]}..."
         if not is_auth:
@@ -384,25 +395,26 @@ class DashboardWindow:
             widget.bind("<Button-1>", on_click)
 
     def _show_tooltip(self) -> None:
-        """Show a matte tooltip with active Gmail & connection status."""
+        """Show a matte tooltip with active email, mode, and connection status."""
         if self._dropdown_win and self._dropdown_win.winfo_exists():
             return
         if self._tooltip_win or not self._profile_pill:
             return
 
-        is_auth = self._auth.is_authenticated()
+        state = self._get_connection_state(include_accounts=False)
+        is_auth = state["connected"]
         is_paused = self._listener is not None and self._listener.is_paused
         if not is_auth:
-            line1 = "No Gmail account connected"
-            line2 = "Click to connect your Google account"
+            line1 = "No email account connected"
+            line2 = "Click to connect via Quick Connect or OAuth"
             line2_fg = _FG_DIM
         elif is_paused:
-            line1 = self._auth.get_user_email()
-            line2 = "Status: Connected • Paused"
+            line1 = state["email"]
+            line2 = f"{state['mode_label']} • Paused"
             line2_fg = _AMBER_TEXT
         else:
-            line1 = self._auth.get_user_email()
-            line2 = "Status: Connected • Watching"
+            line1 = state["email"]
+            line2 = f"{state['mode_label']} • Watching"
             line2_fg = _AQUA
 
         tip = tk.Toplevel(self._window)
@@ -455,9 +467,12 @@ class DashboardWindow:
         container = tk.Frame(menu_win, bg=_HEADER_BG, padx=6, pady=6)
         container.pack(padx=1, pady=1)
 
-        is_auth = self._auth.is_authenticated()
-        active_email = self._auth.get_user_email().strip().lower() if is_auth else ""
-        saved_accounts = self._auth.list_saved_accounts()
+        state = self._get_connection_state(include_accounts=True)
+        is_auth = state["connected"]
+        active_email = (state["email"] or "").strip().lower()
+        active_mode = state["mode"]
+        imap_accounts = state["imap_accounts"]
+        oauth_accounts = state["oauth_accounts"]
 
         def add_menu_item(text, command, fg=_FG, badge="", badge_fg=_AQUA, enabled=True):
             row = tk.Frame(
@@ -508,7 +523,7 @@ class DashboardWindow:
 
         tk.Label(
             container,
-            text="GMAIL ACCOUNTS",
+            text="CONNECTED ACCOUNTS",
             bg=_HEADER_BG,
             fg=_FG_SUBTLE,
             font=("Segoe UI Semibold", 7),
@@ -517,8 +532,9 @@ class DashboardWindow:
         ).pack(anchor=tk.W)
 
         if is_auth and active_email:
+            mode_tag = "IMAP" if active_mode == "imap" else "OAuth"
             add_menu_item(
-                f"{active_email} (Active)",
+                f"{active_email}  ({mode_tag} • Active)",
                 command=lambda: None,
                 fg=_FG,
                 badge="✓",
@@ -526,18 +542,36 @@ class DashboardWindow:
                 enabled=False,
             )
 
-        other_accounts = [acc for acc in saved_accounts if acc != active_email]
-        for acc in other_accounts:
+        for acc in imap_accounts:
+            if active_mode == "imap" and acc == active_email:
+                continue
             add_menu_item(
-                acc,
-                command=lambda e=acc: self._handle_switch_saved(e),
+                f"{acc}  (Quick Connect)",
+                command=lambda e=acc: self._handle_switch_saved(e, backend="imap"),
+                fg=_FG,
+                badge="⚡",
+                badge_fg=_AQUA,
+                enabled=True,
+            )
+
+        for acc in oauth_accounts:
+            if active_mode == "oauth" and acc == active_email:
+                continue
+            add_menu_item(
+                f"{acc}  (Google OAuth)",
+                command=lambda e=acc: self._handle_switch_saved(e, backend="oauth"),
                 fg=_FG,
                 badge="○",
                 badge_fg=_FG_SUBTLE,
                 enabled=True,
             )
 
-        if not is_auth and not other_accounts:
+        has_others = any(
+            not (active_mode == "imap" and a == active_email) for a in imap_accounts
+        ) or any(
+            not (active_mode == "oauth" and a == active_email) for a in oauth_accounts
+        )
+        if not is_auth and not has_others:
             tk.Label(
                 container,
                 text="No account signed in",
@@ -551,8 +585,8 @@ class DashboardWindow:
         tk.Frame(container, bg=_DIVIDER, height=1).pack(fill=tk.X, pady=5)
 
         add_menu_item(
-            "+ Add / Connect Another Gmail Account",
-            command=self._handle_connect_account,
+            "+ Add / Connect Email Account",
+            command=lambda: self._handle_open_connect_dialog("quick"),
             fg=_AQUA,
             enabled=True,
         )
@@ -570,7 +604,7 @@ class DashboardWindow:
         if is_auth:
             add_menu_item(
                 "Sign Out / Remove Account",
-                command=lambda: self._handle_sign_out(active_email),
+                command=lambda: self._handle_sign_out(active_email, backend=active_mode),
                 fg=_RED,
                 badge="🔓",
                 badge_fg=_RED,
@@ -627,6 +661,50 @@ class DashboardWindow:
         except Exception:
             pass
 
+    def _handle_open_connect_dialog(self, initial_tab: str = "quick") -> None:
+        is_busy, _ = self._get_busy()
+        if is_busy:
+            return
+        if self._on_open_connect_dialog_cb:
+            self._on_open_connect_dialog_cb(initial_tab)
+            return
+
+        from src.ui.connect_dialog import ConnectDialog
+        if self._connect_dialog and self._connect_dialog.is_open():
+            self._connect_dialog.focus()
+            return
+        self._connect_dialog = ConnectDialog(
+            parent=self._window or self._parent,
+            on_quick_connect=self._handle_quick_connect_saved,
+            on_oauth_connect=self._handle_connect_account,
+            initial_tab=initial_tab,
+        )
+        self._connect_dialog.show()
+
+    def _handle_quick_connect_saved(
+        self,
+        email: str,
+        app_password: str,
+        imap_host: str,
+        imap_port: int,
+    ) -> None:
+        if self._on_quick_connect_cb:
+            self._on_quick_connect_cb(email, app_password, imap_host, imap_port)
+        else:
+            from src.security.credential_manager import store_imap_credentials
+            norm_email = email.strip().lower()
+            store_imap_credentials(norm_email, app_password, imap_host=imap_host, imap_port=imap_port)
+            self._config.auth_mode = "imap"
+            self._config.imap_email = norm_email
+            self._config.imap_host = imap_host
+            self._config.imap_port = int(imap_port or 993)
+            self._config.save()
+            if self._listener is not None:
+                self._listener.reset_watch()
+                if self._listener.is_paused:
+                    self._listener.resume()
+        self.refresh()
+
     def _handle_connect_account(self) -> None:
         is_busy, _ = self._get_busy()
         if is_busy:
@@ -659,16 +737,19 @@ class DashboardWindow:
             messagebox.showwarning(
                 "Account Switch",
                 f"Stored credentials for {email} expired or could not be refreshed.\n"
-                "Please sign in again using '+ Add / Connect Another Gmail Account'.",
+                "Please sign in again using '+ Add / Connect Email Account'.",
                 parent=self._window,
             )
 
-    def _handle_switch_saved(self, email: str) -> None:
+    def _handle_switch_saved(self, email: str, backend: Optional[str] = None) -> None:
         is_busy, _ = self._get_busy()
         if is_busy:
             return
         if self._on_switch_saved_cb:
-            self._on_switch_saved_cb(email, on_result=self._on_switch_finished)
+            try:
+                self._on_switch_saved_cb(email, on_result=self._on_switch_finished, backend=backend)
+            except TypeError:
+                self._on_switch_saved_cb(email, on_result=self._on_switch_finished)
         else:
             import threading
             self._local_busy = True
@@ -678,7 +759,28 @@ class DashboardWindow:
             def _worker():
                 ok = False
                 try:
-                    ok = self._auth.switch_to_account(email)
+                    from src.security.credential_manager import load_imap_credentials, store_imap_credentials
+                    norm = (email or "").strip().lower()
+                    imap_creds = load_imap_credentials(norm) if backend != "oauth" else None
+                    if backend == "imap" or (backend is None and imap_creds is not None):
+                        if imap_creds:
+                            store_imap_credentials(
+                                imap_creds["email"],
+                                imap_creds["app_password"],
+                                imap_host=imap_creds["imap_host"],
+                                imap_port=imap_creds["imap_port"],
+                            )
+                            self._config.auth_mode = "imap"
+                            self._config.imap_email = imap_creds["email"]
+                            self._config.imap_host = imap_creds["imap_host"]
+                            self._config.imap_port = imap_creds["imap_port"]
+                            self._config.save()
+                            ok = True
+                    else:
+                        ok = self._auth.switch_to_account(email)
+                        if ok:
+                            self._config.auth_mode = "oauth"
+                            self._config.save()
                     if ok and self._listener is not None:
                         self._listener.reset_watch()
                 except Exception as exc:
@@ -691,11 +793,13 @@ class DashboardWindow:
 
             threading.Thread(target=_worker, name="DashSwitchWorker", daemon=True).start()
 
-    def _handle_sign_out(self, email: Optional[str] = None) -> None:
+    def _handle_sign_out(self, email: Optional[str] = None, backend: Optional[str] = None) -> None:
         is_busy, _ = self._get_busy()
         if is_busy:
             return
-        target = email or self._auth.get_user_email()
+        state = self._get_connection_state(include_accounts=False)
+        target_backend = backend or state["mode"]
+        target = email or state["email"]
         if not messagebox.askyesno(
             "Sign Out",
             f"Sign out and remove saved credentials for:\n{target}?",
@@ -703,7 +807,10 @@ class DashboardWindow:
         ):
             return
         if self._on_sign_out_cb:
-            self._on_sign_out_cb(target)
+            try:
+                self._on_sign_out_cb(target, backend=target_backend)
+            except TypeError:
+                self._on_sign_out_cb(target)
         else:
             import threading
             self._local_busy = True
@@ -712,8 +819,20 @@ class DashboardWindow:
 
             def _worker():
                 try:
-                    self._auth.sign_out(email=target)
-                    if self._listener is not None and not self._auth.is_authenticated():
+                    from src.security.credential_manager import delete_imap_credentials
+                    if target_backend == "imap":
+                        delete_imap_credentials(target or None)
+                        if (self._config.imap_email or "").strip().lower() == (target or "").strip().lower():
+                            self._config.imap_email = ""
+                        if self._config.auth_mode == "imap":
+                            self._config.auth_mode = "auto"
+                        self._config.save()
+                    else:
+                        self._auth.sign_out(email=target)
+                        if self._config.auth_mode == "oauth":
+                            self._config.auth_mode = "auto"
+                            self._config.save()
+                    if self._listener is not None:
                         self._listener.reset_watch()
                 except Exception as exc:
                     logger.error("Error signing out in standalone dashboard: %s", exc, exc_info=True)
@@ -738,7 +857,7 @@ class DashboardWindow:
     # Tabs (Matte Cards + Clean Alignment)
     # ------------------------------------------------------------------
 
-    def _build_status_tab(self, parent: tk.Frame) -> None:
+    def _build_status_tab(self, parent: tk.Frame, state: Optional[dict] = None) -> None:
         """Gmail connection status card & live Play/Pause controls."""
         tk.Label(
             parent,
@@ -782,27 +901,37 @@ class DashboardWindow:
             if not last:
                 tk.Frame(card, bg=_DIVIDER, height=1).pack(fill=tk.X, padx=14)
 
-        is_auth = self._auth.is_authenticated()
+        state = state or self._get_connection_state(include_accounts=False)
+        is_auth = state["connected"]
+        mode = state["mode"]
         is_paused = self._listener is not None and self._listener.is_paused
 
         status_text = "●  Connected" if is_auth else "○  Not Connected"
         status_color = _AQUA if is_auth else _RED
 
         if not is_auth:
-            listener_text = "○  Waiting for Gmail connection"
+            listener_text = "○  Waiting for email connection"
             listener_color = _FG_DIM
         elif is_paused:
             listener_text = "⏸  Paused  •  0% idle power"
             listener_color = _AMBER_TEXT
+        elif mode == "imap":
+            listener_text = "●  Watching  •  Direct TLS IMAP IDLE"
+            listener_color = _AQUA
         else:
             listener_text = "●  Watching  •  Battery-friendly StreamingPull"
             listener_color = _AQUA
 
-        add_row("Gmail Account", self._config.gmail_address or "—")
+        add_row("Account", state["email"] or "—")
         add_row("Connection", status_text, value_color=status_color)
-        add_row("Listener", listener_text, value_color=listener_color)
-        add_row("Pub/Sub Project", self._config.gcp_project_id or "Not configured")
-        add_row("Subscription", self._config.pubsub_subscription, last=True)
+        add_row("Mode", state["mode_label"] if is_auth else "Quick Connect (Ready)", value_color=_FG)
+        if mode == "imap":
+            add_row("Listener", listener_text, value_color=listener_color)
+            add_row("IMAP Server", state["imap_host"] or "imap.gmail.com:993", last=True)
+        else:
+            add_row("Listener", listener_text, value_color=listener_color)
+            add_row("Pub/Sub Project", self._config.gcp_project_id or "Not configured")
+            add_row("Subscription", self._config.pubsub_subscription, last=True)
 
         # Non-blocking matte banner when browser sign-in is open
         if self._is_authenticating():
@@ -860,9 +989,9 @@ class DashboardWindow:
             return
 
         if not is_auth:
-            conn_btn = tk.Button(
+            quick_btn = tk.Button(
                 btn_frame,
-                text="🔗  Connect Google Account",
+                text="⚡  Quick Connect Email",
                 bg=_ACCENT,
                 fg="#0D1219",
                 font=("Segoe UI Semibold", 10),
@@ -873,10 +1002,29 @@ class DashboardWindow:
                 cursor="hand2",
                 activebackground=_ACCENT_HOVER,
                 activeforeground="white",
+                command=lambda: self._handle_open_connect_dialog("quick"),
+            )
+            quick_btn.pack(side=tk.LEFT, padx=(0, 10))
+            _bind_button_hover(quick_btn, _ACCENT, _ACCENT_HOVER)
+
+            conn_btn = tk.Button(
+                btn_frame,
+                text="🌐  Connect Google Account (OAuth)",
+                bg=_CARD,
+                fg=_FG,
+                font=("Segoe UI", 9),
+                bd=0,
+                highlightthickness=1,
+                highlightbackground=_BORDER,
+                padx=14,
+                pady=9,
+                cursor="hand2",
+                activebackground=_CARD_ELEVATED,
+                activeforeground=_FG,
                 command=self._handle_connect_account,
             )
             conn_btn.pack(side=tk.LEFT)
-            _bind_button_hover(conn_btn, _ACCENT, _ACCENT_HOVER)
+            _bind_button_hover(conn_btn, _CARD, _CARD_ELEVATED)
         else:
             pause_text = "▶️  Resume Listening" if is_paused else "⏸  Pause Listening"
             pause_bg = _GREEN_BTN if is_paused else _AMBER
@@ -914,7 +1062,7 @@ class DashboardWindow:
                 cursor="hand2",
                 activebackground=_CARD_ELEVATED,
                 activeforeground=_FG,
-                command=self._handle_connect_account,
+                command=lambda: self._handle_open_connect_dialog("quick"),
             )
             switch_btn.pack(side=tk.LEFT, padx=(0, 10))
             _bind_button_hover(switch_btn, _CARD, _CARD_ELEVATED)
@@ -1090,8 +1238,21 @@ class DashboardWindow:
         _bind_button_hover(save_btn, _ACCENT, _ACCENT_HOVER)
 
     def _build_guide_tab(self, parent: tk.Frame) -> None:
-        """Step-by-step Google Cloud setup guide."""
-        guide_text = """QUICKOTP — GOOGLE CLOUD SETUP GUIDE
+        """Step-by-step Quick Connect (IMAP) and Advanced Google Cloud guides."""
+        guide_text = """QUICKOTP — QUICK CONNECT GUIDE (RECOMMENDED • 30 SECONDS)
+──────────────────────────────────────────────────────────
+Runs 100% locally on your PC via direct encrypted TLS IMAP.
+No Google Cloud project or server setup required.
+
+  1. Enable 2-Step Verification in your Google Account security settings.
+  2. Visit: https://myaccount.google.com/apppasswords
+  3. Create an App Password named "QuickOTP" and copy the 16-char code.
+  4. Click "Quick Connect Email" on the Status tab, paste your email and
+     App Password (spaces are stripped automatically), and connect!
+  • Works for Outlook/Yahoo/custom IMAP servers too (auto-detected).
+
+
+ADVANCED — GOOGLE CLOUD OAUTH + PUB/SUB GUIDE (OPTIONAL)
 ──────────────────────────────────────────────────────────
 
 STEP 1 — Create a Google Cloud Project
