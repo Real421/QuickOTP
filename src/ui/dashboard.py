@@ -971,13 +971,18 @@ class DashboardWindow:
         add_row("Account", state["email"] or "—")
         add_row("Connection", status_text, value_color=status_color)
         add_row("Mode", state["mode_label"] if is_auth else "Quick Connect (Ready)", value_color=_FG)
-        if mode == "imap":
-            add_row("Listener", listener_text, value_color=listener_color)
-            add_row("IMAP Server", state["imap_host"] or "imap.gmail.com:993", last=True)
-        else:
+        if mode == "oauth":
             add_row("Listener", listener_text, value_color=listener_color)
             add_row("Pub/Sub Project", self._config.gcp_project_id or "Not configured")
             add_row("Subscription", self._config.pubsub_subscription, last=True)
+        else:
+            add_row("Listener", listener_text, value_color=listener_color)
+            add_row(
+                "IMAP Server",
+                state["imap_host"] or f"{self._config.imap_host}:{self._config.imap_port} (TLS Auto-detect)",
+                value_color=_FG_DIM if not is_auth else _FG,
+                last=True,
+            )
 
         # Non-blocking matte banner when browser sign-in is open
         if self._is_authenticating():
@@ -1055,7 +1060,7 @@ class DashboardWindow:
 
             conn_btn = tk.Button(
                 btn_frame,
-                text="🌐  Connect Google Account (OAuth)",
+                text="🌐  Connect Google Account",
                 bg=_CARD,
                 fg=_FG,
                 font=("Segoe UI", 9),

@@ -41,7 +41,11 @@ def _get_keyring():
 
 
 def _load_account_index(kr) -> list[str]:
-    raw = kr.get_password(_SERVICE_NAME, _ACCOUNTS_KEY)
+    try:
+        raw = kr.get_password(_SERVICE_NAME, _ACCOUNTS_KEY)
+    except Exception as exc:
+        logger.debug("Could not read OAuth account index from Credential Manager: %s", exc)
+        return []
     if not raw:
         return []
     try:
@@ -64,14 +68,24 @@ def _save_account_index(kr, accounts: list[str]) -> None:
 
 def list_accounts() -> list[str]:
     """Return all Gmail addresses that have a saved token in Credential Manager."""
-    kr = _get_keyring()
+    try:
+        kr = _get_keyring()
+    except Exception as exc:
+        logger.debug("Keyring unavailable while listing OAuth accounts: %s", exc)
+        return []
     accounts = _load_account_index(kr)
     valid = []
     for email in accounts:
-        if kr.get_password(_SERVICE_NAME, _account_key(email)) is not None:
-            valid.append(email)
+        try:
+            if kr.get_password(_SERVICE_NAME, _account_key(email)) is not None:
+                valid.append(email)
+        except Exception:
+            pass
     if len(valid) != len(accounts):
-        _save_account_index(kr, valid)
+        try:
+            _save_account_index(kr, valid)
+        except Exception:
+            pass
     return valid
 
 
@@ -112,23 +126,27 @@ def load_token(email: Optional[str] = None) -> Optional[dict]:
     Returns:
         dict if token exists, None if not yet authenticated.
     """
-    kr = _get_keyring()
-    raw = None
-    if email:
-        raw = kr.get_password(_SERVICE_NAME, _account_key(email))
-        if raw is None:
-            # Backward-compatible check against legacy single-token slot
-            legacy_raw = kr.get_password(_SERVICE_NAME, _TOKEN_KEY)
-            if legacy_raw is not None:
-                try:
-                    legacy_data = json.loads(legacy_raw)
-                    legacy_email = (legacy_data.get("email") or "").strip().lower()
-                    if not legacy_email or legacy_email == email.strip().lower():
-                        raw = legacy_raw
-                except json.JSONDecodeError:
-                    pass
-    else:
-        raw = kr.get_password(_SERVICE_NAME, _TOKEN_KEY)
+    try:
+        kr = _get_keyring()
+        raw = None
+        if email:
+            raw = kr.get_password(_SERVICE_NAME, _account_key(email))
+            if raw is None:
+                # Backward-compatible check against legacy single-token slot
+                legacy_raw = kr.get_password(_SERVICE_NAME, _TOKEN_KEY)
+                if legacy_raw is not None:
+                    try:
+                        legacy_data = json.loads(legacy_raw)
+                        legacy_email = (legacy_data.get("email") or "").strip().lower()
+                        if not legacy_email or legacy_email == email.strip().lower():
+                            raw = legacy_raw
+                    except json.JSONDecodeError:
+                        pass
+        else:
+            raw = kr.get_password(_SERVICE_NAME, _TOKEN_KEY)
+    except Exception as exc:
+        logger.debug("Could not read OAuth token from Credential Manager: %s", exc)
+        return None
 
     if raw is None:
         logger.debug("No stored token found in Credential Manager")

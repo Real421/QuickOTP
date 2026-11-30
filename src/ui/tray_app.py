@@ -12,9 +12,11 @@ Responsibilities:
 """
 
 from __future__ import annotations
+from collections import deque
 import logging
 import queue
 import threading
+import time
 import tkinter as tk
 from pathlib import Path
 from typing import Optional
@@ -38,9 +40,12 @@ class TrayApp:
         self._auth = auth_manager
         self._parser = otp_parser
 
-        # In-memory OTP history (code never written to disk)
-        self._otp_history: list[dict] = []
+        # Bounded in-memory OTP history (never written to disk)
+        self._otp_history = deque(maxlen=MAX_HISTORY)
         self._history_lock = threading.Lock()
+        self._otp_ui_queue: queue.Queue = queue.Queue(maxsize=200)
+        self._otp_queue_lock = threading.Lock()
+        self._otp_drain_scheduled: bool = False
 
         # Tkinter root (hidden — popup and dashboard are Toplevels)
         from src.ui.branding import apply_window_icon, set_windows_app_user_model_id
@@ -146,34 +151,77 @@ class TrayApp:
 
     def on_otp_detected(self, result, sender: str, subject: str) -> None:
         """
-        Called by PubSubListener (from its daemon thread) when an OTP is found.
-        Thread-safe — marshals work to the main Tk thread.
+        Called by ImapListener / PubSubListener from background threads when an OTP is found.
+        Uses a bounded queue + coalesced main-thread drain so 100+ rapid OTP bursts
+        keep memory flat and never freeze the Tkinter UI thread.
         """
         import datetime
+        detected_ts = getattr(result, "_detected_perf", None) or time.perf_counter()
         logger.info("OTP detected from '%s'", sender)
 
-        # Store in history (memory only, no disk)
+        # Store immediately in bounded deque (memory only, zero disk writes)
         with self._history_lock:
-            self._otp_history.insert(0, {
+            self._otp_history.appendleft({
                 "code": result.code,
                 "sender": sender,
                 "subject": subject,
                 "timestamp": datetime.datetime.now().isoformat(timespec="seconds"),
                 "confidence": result.confidence,
             })
-            # Trim history
-            self._otp_history = self._otp_history[:MAX_HISTORY]
 
-        # Show popup on main thread
+        # Push onto bounded UI burst queue (drop oldest stale event if burst exceeds 200)
+        item = (result, sender, subject, detected_ts)
+        try:
+            self._otp_ui_queue.put_nowait(item)
+        except queue.Full:
+            try:
+                self._otp_ui_queue.get_nowait()
+            except queue.Empty:
+                pass
+            try:
+                self._otp_ui_queue.put_nowait(item)
+            except queue.Full:
+                pass
+
+        with self._otp_queue_lock:
+            if not self._otp_drain_scheduled:
+                self._otp_drain_scheduled = True
+                self._run_on_ui(self._drain_otp_queue)
+
+    def _drain_otp_queue(self) -> None:
+        """Coalesce any queued burst of OTP notifications cleanly on the Tk main thread."""
+        with self._otp_queue_lock:
+            self._otp_drain_scheduled = False
+
+        latest = None
+        drained = 0
+        while True:
+            try:
+                latest = self._otp_ui_queue.get_nowait()
+                drained += 1
+            except queue.Empty:
+                break
+
+        if latest is None:
+            return
+
+        result, sender, subject, detected_ts = latest
         self._popup.show_otp(
             result=result,
             sender=sender,
             subject=subject,
             autofill_callback=self._do_autofill,
         )
-
-        # Optional: Windows toast notification as backup
+        latency_ms = (time.perf_counter() - detected_ts) * 1000.0
+        logger.info("OTP UI pipeline: burst_count=%d end_to_end=%.1fms", drained, latency_ms)
         self._show_toast_notification(sender)
+
+        # If more items arrived while rendering, schedule one follow-up drain
+        if not self._otp_ui_queue.empty():
+            with self._otp_queue_lock:
+                if not self._otp_drain_scheduled:
+                    self._otp_drain_scheduled = True
+                    self._run_on_ui(self._drain_otp_queue)
 
     # ------------------------------------------------------------------
     # Private — System Tray
@@ -584,10 +632,10 @@ class TrayApp:
     # Private — Autofill
     # ------------------------------------------------------------------
 
-    def _do_autofill(self, otp_code: str) -> None:
+    def _do_autofill(self, otp_code: str, target_hwnd: Optional[int] = None) -> None:
         """Execute autofill (called from popup button, runs in background thread)."""
         logger.info("Autofill triggered")
-        success = self._autofill.autofill(otp_code)
+        success = self._autofill.autofill(otp_code, target_hwnd=target_hwnd)
         if not success:
             logger.warning("Autofill failed — OTP is on clipboard as fallback")
 

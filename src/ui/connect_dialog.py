@@ -173,15 +173,15 @@ class ConnectDialog:
             text="Connect Your Email",
             bg=_HEADER_BG,
             fg=_FG,
-            font=("Segoe UI Semibold", 13),
+            font=("Segoe UI", 13, "bold"),
         ).pack(anchor=tk.W)
         tk.Label(
             header,
             text="Runs privately on your PC — direct encrypted connection, zero shared servers.",
             bg=_HEADER_BG,
             fg=_FG_DIM,
-            font=("Segoe UI", 8),
-        ).pack(anchor=tk.W, pady=(2, 0))
+            font=("Segoe UI", 9),
+        ).pack(anchor=tk.W, pady=(3, 0))
 
         tk.Frame(win, bg=_BORDER, height=1).pack(fill=tk.X)
 
@@ -206,7 +206,7 @@ class ConnectDialog:
         top_row.pack(fill=tk.X)
         tk.Label(
             top_row,
-            text="HOW TO GET A GMAIL APP PASSWORD (30 SECONDS)",
+            text="HOW TO GET AN APP PASSWORD (~30 SEC)",
             bg=_TEAL_SURFACE,
             fg=_AQUA,
             font=("Segoe UI Semibold", 8),

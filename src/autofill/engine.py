@@ -18,6 +18,7 @@ Safety & Deduplication:
 from __future__ import annotations
 import ctypes
 import logging
+import sys
 import time
 import threading
 from pathlib import Path
@@ -53,9 +54,10 @@ class AutofillEngine:
         self._last_injected_at: float = 0.0
         self._restore_timer: Optional[threading.Timer] = None
 
-    def autofill(self, otp_code: str, force: bool = False) -> bool:
+    def autofill(self, otp_code: str, force: bool = False, target_hwnd: Optional[int] = None) -> bool:
         """
-        Attempt to autofill `otp_code` into the focused input field.
+        Attempt to autofill `otp_code` into the focused input field (restoring
+        `target_hwnd` focus first when provided so users don't have to re-click).
 
         Returns:
             True if injection succeeded, False if suppressed as duplicate or failed.
@@ -80,6 +82,9 @@ class AutofillEngine:
             self._injecting = True
 
         try:
+            if target_hwnd:
+                self._restore_target_focus(target_hwnd)
+
             delay_ms = getattr(self._config, "autofill_delay_ms", 0)
             if delay_ms > 0:
                 time.sleep(delay_ms / 1000.0)
@@ -105,6 +110,34 @@ class AutofillEngine:
         finally:
             with self._lock:
                 self._injecting = False
+
+    @staticmethod
+    def _restore_target_focus(target_hwnd: int) -> None:
+        """Restore focus to `target_hwnd` before UIA/Ctrl+V/keystroke injection."""
+        if sys.platform != "win32" or not target_hwnd:
+            return
+        try:
+            import win32gui
+            import win32process
+            user32 = ctypes.windll.user32
+            if not win32gui.IsWindow(target_hwnd):
+                return
+            current = win32gui.GetForegroundWindow()
+            if current == target_hwnd:
+                return
+            cur_tid = win32process.GetWindowThreadProcessId(current)[0] if current else 0
+            tgt_tid = win32process.GetWindowThreadProcessId(target_hwnd)[0]
+            attached = False
+            try:
+                if cur_tid and tgt_tid and cur_tid != tgt_tid:
+                    attached = bool(user32.AttachThreadInput(cur_tid, tgt_tid, True))
+                win32gui.SetForegroundWindow(target_hwnd)
+            finally:
+                if attached:
+                    user32.AttachThreadInput(cur_tid, tgt_tid, False)
+            time.sleep(0.05)
+        except Exception as exc:
+            logger.debug("Could not restore focus to target HWND %s: %s", target_hwnd, exc)
 
     def get_foreground_process_name(self) -> Optional[str]:
         """Return the executable name of the current foreground window (lowercase)."""

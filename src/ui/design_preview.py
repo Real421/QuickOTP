@@ -130,7 +130,7 @@ def run_design_preview(initial_state: str = "connected_imap") -> None:
         dlg.show()
 
     def _preview_popup() -> None:
-        sample = OTPResult(code="482910", confidence=0.97, context="Your verification code is 482910")
+        sample = OTPResult(code="482910", confidence=0.97, source_phrase="Your verification code is 482910")
         popup.show_otp(
             result=sample,
             sender="GitHub <noreply@github.com>",

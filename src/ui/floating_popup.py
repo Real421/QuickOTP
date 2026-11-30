@@ -17,7 +17,11 @@ which uses `after()` to marshal to the main thread.
 """
 
 from __future__ import annotations
+import ctypes
+import inspect
 import logging
+import os
+import sys
 import threading
 import tkinter as tk
 from tkinter import font as tkfont
@@ -25,6 +29,17 @@ from typing import Callable, Optional
 import time
 
 logger = logging.getLogger(__name__)
+
+# Win32 extended styles for non-stealing floating popup
+_GWL_EXSTYLE = -20
+_WS_EX_TOPMOST = 0x00000008
+_WS_EX_TOOLWINDOW = 0x00000080
+_WS_EX_NOACTIVATE = 0x08000000
+_SWP_NOSIZE = 0x0001
+_SWP_NOMOVE = 0x0002
+_SWP_NOACTIVATE = 0x0010
+_SWP_FRAMECHANGED = 0x0020
+_HWND_TOPMOST = -1
 
 # Matte Charcoal + Teal/Aqua palette (QuickOTP logo-inspired)
 _BG        = "#11161F"   # Deep matte charcoal canvas
@@ -42,11 +57,11 @@ _BAR_BG    = "#1E293B"   # Progress bar background
 _BAR_FG    = "#14B8A6"   # Progress bar fill
 _SHADOW    = "#263244"   # Subtle 1px hairline border
 
-POPUP_WIDTH  = 332
-POPUP_HEIGHT = 182
+POPUP_WIDTH  = 348
+POPUP_HEIGHT = 192
 POPUP_MARGIN = 20
-FADE_STEPS   = 15
-FADE_DELAY   = 20  # ms between fade steps
+FADE_STEPS   = 10
+FADE_DELAY   = 12  # Fast ~120ms crisp entrance so total perceived latency stays well under 3s
 
 
 class FloatingPopup:
@@ -71,6 +86,47 @@ class FloatingPopup:
         self._action_taken: bool = False
         self._copy_btn: Optional[tk.Button] = None
         self._copy_reset_job: Optional[str] = None
+        self._target_hwnd: Optional[int] = None
+
+    @staticmethod
+    def _capture_foreground_hwnd() -> Optional[int]:
+        """Capture external foreground HWND (ignoring QuickOTP's own windows)."""
+        if sys.platform != "win32":
+            return None
+        try:
+            user32 = ctypes.windll.user32
+            hwnd = int(user32.GetForegroundWindow() or 0)
+            if not hwnd:
+                return None
+            pid = ctypes.c_uint32(0)
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            if pid.value == os.getpid():
+                return None
+            return hwnd
+        except Exception:
+            return None
+
+    @staticmethod
+    def _apply_noactivate_style(win: tk.Toplevel) -> None:
+        """Apply WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW so popup never steals focus."""
+        if sys.platform != "win32":
+            return
+        try:
+            win.update_idletasks()
+            user32 = ctypes.windll.user32
+            raw_id = win.winfo_id()
+            top_hwnd = int(user32.GetParent(raw_id) or 0) or raw_id
+            ex_style = user32.GetWindowLongW(top_hwnd, _GWL_EXSTYLE)
+            new_style = ex_style | _WS_EX_NOACTIVATE | _WS_EX_TOOLWINDOW | _WS_EX_TOPMOST
+            user32.SetWindowLongW(top_hwnd, _GWL_EXSTYLE, new_style)
+            user32.SetWindowPos(
+                top_hwnd,
+                _HWND_TOPMOST,
+                0, 0, 0, 0,
+                _SWP_NOMOVE | _SWP_NOSIZE | _SWP_NOACTIVATE | _SWP_FRAMECHANGED,
+            )
+        except Exception:
+            pass
 
     # ------------------------------------------------------------------
     # Public (thread-safe)
@@ -93,8 +149,12 @@ class FloatingPopup:
     # ------------------------------------------------------------------
 
     def _do_show(self, result, sender: str, subject: str,
-                 autofill_callback: Callable[[str], None]) -> None:
-        """Build and display the popup window."""
+                 autofill_callback: Callable) -> None:
+        """Build and display the non-activating popup window."""
+        captured_hwnd = self._capture_foreground_hwnd()
+        if captured_hwnd:
+            self._target_hwnd = captured_hwnd
+
         # Immediately clean up any existing popup and pending animations
         self._destroy_window_immediately()
 
@@ -113,8 +173,9 @@ class FloatingPopup:
         win.configure(bg=_SHADOW)
         win.resizable(False, False)
 
-        # Position near configured corner
+        # Position near configured corner & enforce WS_EX_NOACTIVATE so browser/input stays focused
         self._position_window(win)
+        self._apply_noactivate_style(win)
 
         # --- Outer frame (1px border effect) ---
         outer = tk.Frame(win, bg=_SHADOW, padx=1, pady=1)
@@ -148,8 +209,8 @@ class FloatingPopup:
 
         close_btn = tk.Button(
             header, text="✕", bg=_BTN_CLOSE, fg=_FG_DIM,
-            font=("Segoe UI", 8), bd=0, highlightthickness=0,
-            padx=6, pady=1, cursor="hand2",
+            font=("Segoe UI Semibold", 8), bd=0, highlightthickness=0,
+            padx=7, pady=2, cursor="hand2",
             activebackground="#334155", activeforeground=_FG,
             command=self._do_dismiss,
         )
@@ -159,12 +220,12 @@ class FloatingPopup:
         otp_frame = tk.Frame(
             inner,
             bg=_SURFACE,
-            padx=12,
-            pady=6,
+            padx=14,
+            pady=8,
             highlightbackground=_SHADOW,
             highlightthickness=1,
         )
-        otp_frame.pack(fill=tk.X, pady=(10, 8))
+        otp_frame.pack(fill=tk.X, pady=(10, 9))
 
         self._otp_var = tk.StringVar(value=self._display_code())
         otp_label = tk.Label(
@@ -182,8 +243,8 @@ class FloatingPopup:
         )
         tk.Button(
             otp_frame, textvariable=self._reveal_btn_var,
-            bg=_BTN_CLOSE, fg=_FG, font=("Segoe UI", 8), bd=0,
-            highlightthickness=0, padx=8, pady=4, cursor="hand2",
+            bg=_BTN_CLOSE, fg=_FG, font=("Segoe UI Semibold", 8), bd=0,
+            highlightthickness=0, padx=9, pady=4, cursor="hand2",
             activebackground="#334155", activeforeground=_FG,
             command=self._toggle_reveal,
         ).pack(side=tk.RIGHT, padx=(8, 0))
@@ -365,12 +426,22 @@ class FloatingPopup:
         self._action_taken = True
         code = self._otp_code
         cb = self._autofill_cb
+        target_hwnd = self._target_hwnd
         # Destroy immediately so focus returns cleanly to target input before paste
         self._destroy_window_immediately()
         if cb and code:
+            def _dispatch():
+                try:
+                    params = inspect.signature(cb).parameters
+                    if "target_hwnd" in params or len(params) >= 2:
+                        cb(code, target_hwnd)
+                        return
+                except Exception:
+                    pass
+                cb(code)
+
             threading.Thread(
-                target=cb,
-                args=(code,),
+                target=_dispatch,
                 name="AutofillWorker",
                 daemon=True,
             ).start()

@@ -442,3 +442,132 @@ class TestQuickConnectUI:
         assert auth.is_authenticated() is False
         auth.mode = "connected_oauth"
         assert auth.is_authenticated() is True
+
+
+class TestSub3sLatencyBurstAndNonStealingAutofill:
+
+    def test_sub3s_idle_config_partial_fetch_and_latency_logging(self, caplog):
+        from src.core.imap_listener import (
+            IDLE_REFRESH_SECONDS,
+            PARTIAL_FETCH_SPEC,
+            POLL_INTERVAL_SECONDS,
+        )
+
+        # Keepalive must sit within 4-9 min window and fallback poll <= 3s
+        assert 240 <= IDLE_REFRESH_SECONDS <= 540
+        assert POLL_INTERVAL_SECONDS <= 3.0
+        assert "HEADER.FIELDS" in PARTIAL_FETCH_SPEC
+        assert "BODY.PEEK[TEXT]<0.16384>" in PARTIAL_FETCH_SPEC
+
+        class _PartialFetchConn(_FakeImapConnection):
+            def __init__(self):
+                super().__init__(uidnext=201, messages={201: b"partial"})
+                self.fetch_specs = []
+
+            def uid(self, command, *args):
+                if command.upper() == "FETCH":
+                    self.fetch_specs.append(args[1])
+                    header = (
+                        b"From: GitHub <noreply@github.com>\r\n"
+                        b"Subject: [GitHub] Verification code\r\n"
+                        b"Message-ID: <partial-201@github.com>\r\n"
+                        b"Content-Type: text/plain; charset=utf-8\r\n"
+                    )
+                    body = b"Your verification code is 582941. It expires in 5 minutes."
+                    return (
+                        "OK",
+                        [
+                            (b"201 (BODY[HEADER.FIELDS (FROM SUBJECT DATE MESSAGE-ID CONTENT-TYPE CONTENT-TRANSFER-ENCODING)] {150}", header),
+                            (b"BODY[TEXT]<0> {58}", body),
+                            b")",
+                        ],
+                    )
+                return super().uid(command, *args)
+
+        conn = _PartialFetchConn()
+        detected = []
+        listener = ImapListener(
+            config=AppConfig(),
+            otp_parser=OTPParser(),
+            on_otp_callback=lambda res, sender, subj: detected.append((res.code, sender, subj)),
+        )
+        listener._last_uid = 200
+
+        with caplog.at_level("INFO"):
+            count = listener.poll_once(conn, detected_at=time.perf_counter())
+
+        assert count == 1
+        assert conn.fetch_specs == [PARTIAL_FETCH_SPEC]
+        assert len(detected) == 1
+        assert detected[0][0] == "582941"
+        assert listener._last_latency_ms is not None and listener._last_latency_ms < 3000.0
+        assert "582941" not in caplog.text
+
+    def test_150_otp_burst_coalesced_and_bounded_memory(self, tk_root):
+        from collections import deque
+        from src.core.otp_parser import OTPResult
+        from src.ui.tray_app import MAX_HISTORY, TrayApp
+
+        cfg = AppConfig(auth_mode="imap", imap_email="user@gmail.com")
+        auth = MagicMock()
+        auth.is_authenticating = False
+        auth.is_authenticated.return_value = False
+        auth.get_user_email.return_value = ""
+        auth.list_saved_accounts.return_value = []
+
+        tray = TrayApp(cfg, auth, OTPParser())
+        tray._popup = MagicMock()
+        tray._show_toast_notification = MagicMock()
+
+        try:
+            for i in range(150):
+                code = f"{900000 + i}"
+                res = OTPResult(code=code, confidence=0.95, source_phrase=f"OTP is {code}")
+                tray.on_otp_detected(res, f"svc{i}@example.com", "Login code")
+
+            assert isinstance(tray._otp_history, deque)
+            assert len(tray._otp_history) == MAX_HISTORY
+            assert tray._otp_history[0]["code"] == "900149"
+
+            # Coalesced UI drain renders ONLY the latest OTP from the 150-item burst
+            tray._drain_otp_queue()
+            assert tray._popup.show_otp.call_count == 1
+            assert tray._popup.show_otp.call_args.kwargs["result"].code == "900149"
+            assert tray._show_toast_notification.call_count == 1
+        finally:
+            tray._root.destroy()
+
+    def test_non_stealing_popup_preserves_and_restores_target_hwnd(self, tk_root):
+        from src.autofill.engine import AutofillEngine
+        from src.core.otp_parser import OTPResult
+        from src.ui.floating_popup import FloatingPopup
+
+        cfg = AppConfig()
+        popup = FloatingPopup(tk_root, cfg)
+        received = []
+        done = __import__("threading").Event()
+
+        def cb(code, target_hwnd=None):
+            received.append((code, target_hwnd))
+            done.set()
+
+        with patch.object(FloatingPopup, "_capture_foreground_hwnd", return_value=998877):
+            with patch.object(FloatingPopup, "_apply_noactivate_style"):
+                popup._do_show(
+                    OTPResult(code="731942", confidence=0.96, source_phrase="Code 731942"),
+                    "GitHub <noreply@github.com>",
+                    "Device verification",
+                    cb,
+                )
+                assert popup._target_hwnd == 998877
+                popup._on_autofill()
+                tk_root.update_idletasks()
+
+        assert done.wait(timeout=2.0)
+        assert received == [("731942", 998877)]
+
+        engine = AutofillEngine(cfg)
+        with patch.object(engine, "_restore_target_focus") as mock_restore, \
+             patch.object(engine, "_try_uia_inject", return_value=True):
+            assert engine.autofill("731942", target_hwnd=998877) is True
+            mock_restore.assert_called_once_with(998877)
