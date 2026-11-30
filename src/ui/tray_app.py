@@ -143,11 +143,21 @@ class TrayApp:
     # ------------------------------------------------------------------
 
     def run(self) -> None:
-        """Start the tray icon (in background thread) and the Tk main loop."""
+        """Start the tray icon (in background thread), 50ms queue poll, and Tk main loop."""
         self._start_tray_icon()
         self._root.after(0, self.flush_pending_ui)
+        self._root.after(50, self._poll_otp_ui_queue)
         logger.info("Entering Tk main loop")
         self._root.mainloop()
+
+    def _poll_otp_ui_queue(self) -> None:
+        """50ms main-thread safety poll ensuring queued OTPs render within < 100ms."""
+        if not self._otp_ui_queue.empty():
+            self._drain_otp_queue()
+        try:
+            self._root.after(50, self._poll_otp_ui_queue)
+        except Exception:
+            pass
 
     def on_otp_detected(self, result, sender: str, subject: str) -> None:
         """
@@ -206,14 +216,25 @@ class TrayApp:
             return
 
         result, sender, subject, detected_ts = latest
+        t_ui_start = time.perf_counter()
         self._popup.show_otp(
             result=result,
             sender=sender,
             subject=subject,
             autofill_callback=self._do_autofill,
         )
-        latency_ms = (time.perf_counter() - detected_ts) * 1000.0
-        logger.info("OTP UI pipeline: burst_count=%d end_to_end=%.1fms", drained, latency_ms)
+        ui_render_ms = (time.perf_counter() - t_ui_start) * 1000.0
+        total_app_ms = (time.perf_counter() - detected_ts) * 1000.0
+        stages = getattr(result, "_stage_timings", None) or {}
+        logger.info(
+            "OTP pipeline timings: burst=%d idle_wakeup_ms=%.1f imap_fetch_ms=%.1f parse_ms=%.1f ui_render_ms=%.1f total_app_ms=%.1f",
+            drained,
+            stages.get("idle_wakeup_ms", 0.0),
+            stages.get("imap_fetch_ms", 0.0),
+            stages.get("parse_ms", 0.0),
+            ui_render_ms,
+            total_app_ms,
+        )
         self._show_toast_notification(sender)
 
         # If more items arrived while rendering, schedule one follow-up drain

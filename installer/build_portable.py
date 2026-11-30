@@ -32,7 +32,7 @@ CACHE_DIR = PROJECT_ROOT / "build" / "cache"
 DIST_DIR = PROJECT_ROOT / "dist"
 OUTPUT_ZIP = DIST_DIR / "QuickOTP-Portable.zip"
 
-# Dev/test-only packages excluded from the portable runtime
+# Dev/test-only and unused bloat packages excluded from the portable runtime
 _EXCLUDED_TOP_LEVEL = {
     "pip",
     "setuptools",
@@ -48,12 +48,27 @@ _EXCLUDED_TOP_LEVEL = {
     "altgraph",
     "pefile",
     "pywin32_ctypes",  # win32ctypes is used; keep win32ctypes
+    "pygments",
+    "customtkinter",
+    "darkdetect",
+    "pythonwin",
+    "adodbapi",
+    "win32comext",
+    "PyWin32.chm",
     "__pycache__",
 }
 
 
 def _ignore_dev_caches(_src: str, names: list[str]) -> set[str]:
     return {n for n in names if n in ("__pycache__", ".pytest_cache") or n.endswith((".pyc", ".pyo"))}
+
+
+def _ignore_site_bloat(_src: str, names: list[str]) -> set[str]:
+    return {
+        n for n in names
+        if n in ("__pycache__", ".pytest_cache", "tests", "test", "testing", "Demos", "HTML", "docs")
+        or n.endswith((".pyc", ".pyo", ".chm", ".pdb"))
+    }
 
 
 def _download_embeddable_python(version: str) -> Path:
@@ -124,7 +139,7 @@ def _copy_tkinter(base_prefix: Path, runtime_dir: Path) -> None:
 
 
 def _copy_site_packages(venv_site: Path, runtime_site: Path) -> None:
-    """Copy runtime dependencies from venv/Lib/site-packages cleanly."""
+    """Copy lean runtime dependencies from venv/Lib/site-packages without bloat."""
     if not venv_site.exists():
         raise FileNotFoundError(f"venv site-packages not found at {venv_site}")
     runtime_site.mkdir(parents=True, exist_ok=True)
@@ -134,16 +149,29 @@ def _copy_site_packages(venv_site: Path, runtime_site: Path) -> None:
         lower = name.lower()
         if name in _EXCLUDED_TOP_LEVEL:
             continue
-        if any(lower.startswith(prefix) for prefix in ("pip-", "setuptools-", "wheel-", "pytest", "pluggy-", "iniconfig-", "pyinstaller")):
+        if any(lower.startswith(prefix) for prefix in (
+            "pip-", "setuptools-", "wheel-", "pytest", "pluggy-",
+            "iniconfig-", "pyinstaller", "pygments-", "customtkinter-",
+        )):
             continue
-        if name.endswith(".pyc"):
+        if name.endswith((".pyc", ".chm")):
             continue
         dst = runtime_site / name
         if entry.is_dir():
-            shutil.copytree(entry, dst, ignore=_ignore_dev_caches, dirs_exist_ok=True)
+            shutil.copytree(entry, dst, ignore=_ignore_site_bloat, dirs_exist_ok=True)
         else:
             shutil.copy2(entry, dst)
-    print("Bundled runtime site-packages")
+
+    # Strip ~108 MB of non-Gmail Google Cloud discovery JSONs (keep only gmail.v1.json)
+    gdocs = runtime_site / "googleapiclient" / "discovery_cache" / "documents"
+    if gdocs.exists():
+        removed = 0
+        for doc in gdocs.glob("*.json"):
+            if doc.name != "gmail.v1.json":
+                doc.unlink()
+                removed += 1
+        print(f"Pruned {removed} unused Google API discovery JSONs")
+    print("Bundled lean runtime site-packages")
 
 
 def _copy_app_files(app_dir: Path) -> None:

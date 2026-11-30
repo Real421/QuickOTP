@@ -53,6 +53,7 @@ class AutofillEngine:
         self._last_injected_code: Optional[str] = None
         self._last_injected_at: float = 0.0
         self._restore_timer: Optional[threading.Timer] = None
+        self._uia_unavailable: bool = False
 
     def autofill(self, otp_code: str, force: bool = False, target_hwnd: Optional[int] = None) -> bool:
         """
@@ -192,14 +193,21 @@ class AutofillEngine:
         Use Windows UI Automation to find the focused element and
         set its value directly via ValuePattern (with proper COM init).
         """
+        if self._uia_unavailable:
+            return False
         com_initialized = False
         try:
             import comtypes
             import comtypes.client
-            import comtypes.gen.UIAutomationClient as UIA
 
             comtypes.CoInitialize()
             com_initialized = True
+
+            try:
+                import comtypes.gen.UIAutomationClient as UIA
+            except ImportError:
+                comtypes.client.GetModule("UIAutomationCore.dll")
+                import comtypes.gen.UIAutomationClient as UIA
 
             uia = comtypes.client.CreateObject(
                 "{ff48dba4-60ef-4201-aa87-54103eef594e}",
@@ -218,6 +226,8 @@ class AutofillEngine:
                     return True
             return False
         except Exception as exc:
+            if "No module named 'comtypes.gen.UIAutomationClient'" in str(exc):
+                self._uia_unavailable = True
             logger.debug("UIA inject failed: %s", exc)
             return False
         finally:

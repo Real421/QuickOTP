@@ -453,53 +453,70 @@ class TestSub3sLatencyBurstAndNonStealingAutofill:
             POLL_INTERVAL_SECONDS,
         )
 
-        # Keepalive must sit within 4-9 min window and fallback poll <= 3s
+        # Keepalive must sit within 4-9 min window and fallback poll <= 1.5s
         assert 240 <= IDLE_REFRESH_SECONDS <= 540
-        assert POLL_INTERVAL_SECONDS <= 3.0
+        assert POLL_INTERVAL_SECONDS <= 1.5
+        assert "UID" in PARTIAL_FETCH_SPEC
         assert "HEADER.FIELDS" in PARTIAL_FETCH_SPEC
-        assert "BODY.PEEK[TEXT]<0.16384>" in PARTIAL_FETCH_SPEC
+        assert "BODY.PEEK[TEXT]<0.8192>" in PARTIAL_FETCH_SPEC
 
-        class _PartialFetchConn(_FakeImapConnection):
+        class _SingleRangeFetchConn(_FakeImapConnection):
             def __init__(self):
-                super().__init__(uidnext=201, messages={201: b"partial"})
-                self.fetch_specs = []
+                super().__init__(uidnext=201, messages={200: b"old", 201: b"new", 202: b"seen"})
+                self.commands = []
 
             def uid(self, command, *args):
+                self.commands.append((command.upper(), args))
                 if command.upper() == "FETCH":
-                    self.fetch_specs.append(args[1])
-                    header = (
+                    header_new = (
                         b"From: GitHub <noreply@github.com>\r\n"
                         b"Subject: [GitHub] Verification code\r\n"
                         b"Message-ID: <partial-201@github.com>\r\n"
                         b"Content-Type: text/plain; charset=utf-8\r\n"
                     )
-                    body = b"Your verification code is 582941. It expires in 5 minutes."
+                    body_new = b"Your verification code is 582941. It expires in 5 minutes."
+                    header_seen = (
+                        b"From: Bank <noreply@bank.com>\r\n"
+                        b"Subject: OTP code\r\n"
+                        b"Message-ID: <partial-202@bank.com>\r\n"
+                    )
+                    body_seen = b"Your verification code is 999111."
                     return (
                         "OK",
                         [
-                            (b"201 (BODY[HEADER.FIELDS (FROM SUBJECT DATE MESSAGE-ID CONTENT-TYPE CONTENT-TRANSFER-ENCODING)] {150}", header),
-                            (b"BODY[TEXT]<0> {58}", body),
+                            # Older UID 200 returned by N:* must be skipped
+                            (b"1 (UID 200 FLAGS () BODY[TEXT]<0> {3}", b"old"),
+                            b")",
+                            # New unseen UID 201 must trigger
+                            (b"2 (UID 201 FLAGS () BODY[HEADER.FIELDS (FROM SUBJECT DATE MESSAGE-ID CONTENT-TYPE CONTENT-TRANSFER-ENCODING)] {150}", header_new),
+                            (b"BODY[TEXT]<0> {58}", body_new),
+                            b")",
+                            # Already-seen UID 202 must be skipped
+                            (b"3 (UID 202 FLAGS (\\Seen) BODY[HEADER.FIELDS (FROM SUBJECT DATE)] {60}", header_seen),
+                            (b"BODY[TEXT]<0> {31}", body_seen),
                             b")",
                         ],
                     )
                 return super().uid(command, *args)
 
-        conn = _PartialFetchConn()
+        conn = _SingleRangeFetchConn()
         detected = []
         listener = ImapListener(
             config=AppConfig(),
             otp_parser=OTPParser(),
-            on_otp_callback=lambda res, sender, subj: detected.append((res.code, sender, subj)),
+            on_otp_callback=lambda res, sender, subj: detected.append((res, sender, subj)),
         )
         listener._last_uid = 200
 
         with caplog.at_level("INFO"):
-            count = listener.poll_once(conn, detected_at=time.perf_counter())
+            count = listener.poll_once(conn, detected_at=time.perf_counter(), idle_wakeup_ms=12.5)
 
         assert count == 1
-        assert conn.fetch_specs == [PARTIAL_FETCH_SPEC]
+        # Must use ONE single UID FETCH 201:* command with NO extra SEARCH call
+        assert conn.commands == [("FETCH", ("201:*", PARTIAL_FETCH_SPEC))]
         assert len(detected) == 1
-        assert detected[0][0] == "582941"
+        assert detected[0][0].code == "582941"
+        assert detected[0][0]._stage_timings["idle_wakeup_ms"] == 12.5
         assert listener._last_latency_ms is not None and listener._last_latency_ms < 3000.0
         assert "582941" not in caplog.text
 

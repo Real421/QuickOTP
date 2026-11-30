@@ -36,11 +36,11 @@ from src.security.credential_manager import load_imap_credentials, strip_app_pas
 logger = logging.getLogger(__name__)
 
 DEFAULT_IMAP_TIMEOUT = 15
-POLL_INTERVAL_SECONDS = 2.0        # Fast 2s fallback if provider rejects IDLE (< 3s latency)
+POLL_INTERVAL_SECONDS = 1.0        # Fast 1s fallback if provider rejects IDLE (< 3s latency)
 IDLE_REFRESH_SECONDS = 7 * 60      # Refresh IDLE (~7 min, inside 4-9 min NAT/RFC window)
 PARTIAL_FETCH_SPEC = (
-    "(BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE MESSAGE-ID CONTENT-TYPE CONTENT-TRANSFER-ENCODING)] "
-    "BODY.PEEK[TEXT]<0.16384>)"
+    "(UID FLAGS BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE MESSAGE-ID CONTENT-TYPE CONTENT-TRANSFER-ENCODING)] "
+    "BODY.PEEK[TEXT]<0.8192>)"
 )
 _RECONNECT_DELAYS = [2, 5, 10, 20, 40, 60]
 
@@ -432,29 +432,30 @@ class ImapListener:
             )
 
             while not self._stop_event.is_set() and not self._paused_event.is_set() and not self._reset_event.is_set():
-                detected_at = time.perf_counter()
-                self.poll_once(conn, detected_at=detected_at)
+                t_cycle = time.perf_counter()
+                idle_wakeup_ms = getattr(self, "_pending_idle_wakeup_ms", 0.0)
+                self._pending_idle_wakeup_ms = 0.0
+                self.poll_once(conn, detected_at=t_cycle, idle_wakeup_ms=idle_wakeup_ms)
                 if self._stop_event.is_set() or self._paused_event.is_set() or self._reset_event.is_set():
                     break
 
                 if supports_idle:
-                    idle_ok, woke_by_push = self._wait_with_idle(conn, timeout_seconds=IDLE_REFRESH_SECONDS)
+                    idle_ok, woke_by_push, wakeup_ms = self._wait_with_idle(conn, timeout_seconds=IDLE_REFRESH_SECONDS)
                     if not idle_ok:
                         supports_idle = False
                         logger.info("IMAP IDLE unavailable/declined — falling back to %.0fs polling", POLL_INTERVAL_SECONDS)
-                    elif not woke_by_push and not (
+                    elif woke_by_push:
+                        self._pending_idle_wakeup_ms = wakeup_ms
+                    elif not (
                         self._stop_event.is_set() or self._paused_event.is_set() or self._reset_event.is_set()
                     ):
-                        # Keepalive refresh: verify mailbox with NOOP before re-entering IDLE
+                        # Keepalive refresh only when 7-min IDLE window expires cleanly
                         logger.debug("IMAP IDLE keepalive refresh (%ds interval)", IDLE_REFRESH_SECONDS)
                         conn.noop()
                 else:
                     self._wake_event.clear()
                     if not self._stop_event.is_set() and not self._paused_event.is_set() and not self._reset_event.is_set():
                         self._wake_event.wait(POLL_INTERVAL_SECONDS)
-                    if self._stop_event.is_set() or self._paused_event.is_set() or self._reset_event.is_set():
-                        break
-                    conn.noop()
 
         finally:
             self._connected_flag = False
@@ -520,15 +521,15 @@ class ImapListener:
             pass
         return False
 
-    def _wait_with_idle(self, conn, timeout_seconds: float = IDLE_REFRESH_SECONDS) -> tuple[bool, bool]:
+    def _wait_with_idle(self, conn, timeout_seconds: float = IDLE_REFRESH_SECONDS) -> tuple[bool, bool, float]:
         """
         Enter RFC 2177 IDLE and block efficiently on socket readiness until
         new mailbox activity arrives, `timeout_seconds` elapses, or stop/pause fires.
-        Returns (idle_supported, woke_by_push).
+        Returns (idle_supported, woke_by_push, idle_wakeup_ms).
         """
         sock = getattr(conn, "sock", None)
         if sock is None or not hasattr(conn, "_new_tag") or not hasattr(conn, "send"):
-            return False, False
+            return False, False, 0.0
 
         tag = conn._new_tag()
         if isinstance(tag, str):
@@ -537,15 +538,16 @@ class ImapListener:
         conn.send(tag + b" IDLE\r\n")
         line = conn.readline()
         if not line.startswith(b"+"):
-            return False, False
+            return False, False, 0.0
 
         woke_by_push = False
+        t_push = None
         deadline = time.monotonic() + timeout_seconds
         try:
             while time.monotonic() < deadline:
                 if self._stop_event.is_set() or self._paused_event.is_set() or self._reset_event.is_set():
                     break
-                remaining = min(0.5, max(0.05, deadline - time.monotonic()))
+                remaining = min(0.25, max(0.05, deadline - time.monotonic()))
                 has_buffered = getattr(sock, "pending", lambda: 0)() > 0
                 if has_buffered:
                     ready = [sock]
@@ -556,6 +558,7 @@ class ImapListener:
                     if not resp_line:
                         raise ConnectionError("IMAP IDLE connection closed by server")
                     if b"EXISTS" in resp_line or b"RECENT" in resp_line or b"FETCH" in resp_line:
+                        t_push = time.perf_counter()
                         woke_by_push = True
                         break
         finally:
@@ -563,7 +566,7 @@ class ImapListener:
             try:
                 if hasattr(sock, "gettimeout") and hasattr(sock, "settimeout"):
                     prev_timeout = sock.gettimeout()
-                    sock.settimeout(5.0)
+                    sock.settimeout(3.0)
                 conn.send(b"DONE\r\n")
                 for _ in range(16):
                     done_line = conn.readline()
@@ -577,14 +580,12 @@ class ImapListener:
                         sock.settimeout(prev_timeout)
                     except Exception:
                         pass
-        return True, woke_by_push
+        idle_wakeup_ms = ((time.perf_counter() - t_push) * 1000.0) if t_push is not None else 0.0
+        return True, woke_by_push, idle_wakeup_ms
 
     @staticmethod
     def _assemble_fetch_bytes(msg_data) -> Optional[bytes]:
-        """
-        Combine partial FETCH response parts (HEADER.FIELDS + BODY[TEXT]<0.16384>)
-        into valid RFC 822 bytes, or return full BODY[] bytes when provided directly.
-        """
+        """Combine partial FETCH response parts into valid RFC 822 bytes."""
         header_bytes = b""
         text_bytes = b""
         fallback_full = None
@@ -607,16 +608,97 @@ class ImapListener:
             return header_bytes.rstrip(b"\r\n") + b"\r\n\r\n" + text_bytes
         return fallback_full
 
-    def poll_once(self, conn, detected_at: Optional[float] = None) -> int:
+    @classmethod
+    def _extract_fetch_items(cls, msg_data, default_uid: Optional[int] = None) -> list[tuple[int, bool, bytes]]:
         """
-        Fetch ONLY minimal headers + <=16KB body snippet for new UNSEEN messages
-        whose UID > self._last_uid, parse for OTPs, and invoke the callback.
+        Group IMAP UID FETCH response items into (uid, is_seen, raw_bytes).
+        Handles multi-message range fetches `(UID FLAGS HEADER BODY[TEXT])`
+        as well as single-message or test-double responses.
+        """
+        groups: list[list[tuple[bytes, bytes]]] = []
+        current: list[tuple[bytes, bytes]] = []
+
+        for item in msg_data or ():
+            if isinstance(item, tuple) and len(item) >= 2 and isinstance(item[1], (bytes, bytearray)):
+                desc = item[0] if isinstance(item[0], (bytes, bytearray)) else str(item[0]).encode("ascii", errors="ignore")
+                # New sequence header (e.g. b"42 (UID 105 ...") starts a new group if current already has parts
+                if current and re.match(rb"^\d+\s*\(", desc.lstrip()):
+                    groups.append(current)
+                    current = []
+                current.append((bytes(desc), bytes(item[1])))
+            elif item == b")" or (isinstance(item, bytes) and item.strip() == b")"):
+                if current:
+                    groups.append(current)
+                    current = []
+
+        if current:
+            groups.append(current)
+
+        results: list[tuple[int, bool, bytes]] = []
+        for grp in groups:
+            uid_val = default_uid
+            is_seen = False
+            for desc, _ in grp:
+                u_match = re.search(rb"\bUID\s+(\d+)", desc, re.IGNORECASE)
+                if u_match:
+                    uid_val = int(u_match.group(1))
+                f_match = re.search(rb"\bFLAGS\s*\(([^)]*)\)", desc, re.IGNORECASE)
+                if f_match and b"\\seen" in f_match.group(1).lower():
+                    is_seen = True
+            raw = cls._assemble_fetch_bytes(grp)
+            if raw and uid_val is not None:
+                results.append((uid_val, is_seen, raw))
+        return results
+
+    def poll_once(
+        self,
+        conn,
+        detected_at: Optional[float] = None,
+        idle_wakeup_ms: float = 0.0,
+    ) -> int:
+        """
+        Fetch ONLY minimal headers + <=8KB body snippet for new UNSEEN messages
+        whose UID > self._last_uid in a SINGLE `UID FETCH <last+1>:*` command
+        (falling back to `SEARCH UNSEEN` + single `FETCH` if rejected by a server).
         """
         if self._paused_event.is_set() or self._stop_event.is_set():
             return 0
 
-        t_start = detected_at if detected_at is not None else time.perf_counter()
+        t_fetch_start = time.perf_counter()
+        t_arrival = detected_at if detected_at is not None else t_fetch_start
         start_uid = self._last_uid or 0
+        inspected = 0
+
+        # Fast path: single pipelined UID FETCH <start_uid+1>:*
+        fetched_items: Optional[list[tuple[int, bool, bytes]]] = None
+        try:
+            fetch_typ, msg_data = conn.uid("FETCH", f"{start_uid + 1}:*", PARTIAL_FETCH_SPEC)
+            if fetch_typ == "OK":
+                fetched_items = self._extract_fetch_items(msg_data)
+        except (ValueError, imaplib.IMAP4.error):
+            fetched_items = None
+
+        if fetched_items is not None:
+            imap_fetch_ms = (time.perf_counter() - t_fetch_start) * 1000.0
+            for uid, is_seen, raw_bytes in sorted(fetched_items, key=lambda x: x[0]):
+                if self._paused_event.is_set() or self._stop_event.is_set() or self._reset_event.is_set():
+                    break
+                if uid <= start_uid:
+                    continue
+                self._last_uid = max(self._last_uid or 0, uid)
+                if is_seen or not self._mark_seen(f"uid:{uid}"):
+                    continue
+                inspected += 1
+                self._process_raw_email(
+                    raw_bytes,
+                    uid,
+                    detected_at=t_arrival,
+                    idle_wakeup_ms=idle_wakeup_ms,
+                    imap_fetch_ms=imap_fetch_ms,
+                )
+            return inspected
+
+        # Compatibility fallback (e.g., servers/mocks requiring explicit SEARCH + UID FETCH)
         typ, data = conn.uid("SEARCH", None, "UNSEEN", f"UID {start_uid + 1}:*")
         if typ != "OK" or not data or not data[0]:
             return 0
@@ -624,10 +706,6 @@ class ImapListener:
         candidate_uids = sorted(
             int(tok) for tok in data[0].split() if tok.isdigit() and int(tok) > start_uid
         )
-        if not candidate_uids:
-            return 0
-
-        inspected = 0
         for uid in candidate_uids:
             if self._paused_event.is_set() or self._stop_event.is_set() or self._reset_event.is_set():
                 break
@@ -635,22 +713,36 @@ class ImapListener:
             if not self._mark_seen(f"uid:{uid}"):
                 continue
 
+            t_single = time.perf_counter()
             fetch_typ, msg_data = conn.uid("FETCH", str(uid), PARTIAL_FETCH_SPEC)
-            raw_bytes = self._assemble_fetch_bytes(msg_data) if (fetch_typ == "OK" and msg_data) else None
-            if not raw_bytes:
-                # Fallback to BODY.PEEK[] only if partial fetch failed
+            items = self._extract_fetch_items(msg_data, default_uid=uid) if (fetch_typ == "OK" and msg_data) else []
+            if not items:
                 fetch_typ, msg_data = conn.uid("FETCH", str(uid), "(BODY.PEEK[])")
-                raw_bytes = self._assemble_fetch_bytes(msg_data) if (fetch_typ == "OK" and msg_data) else None
-            if not raw_bytes:
+                items = self._extract_fetch_items(msg_data, default_uid=uid) if (fetch_typ == "OK" and msg_data) else []
+            if not items:
                 continue
-
+            imap_fetch_ms = (time.perf_counter() - t_single) * 1000.0
             inspected += 1
-            self._process_raw_email(raw_bytes, uid, detected_at=t_start)
+            self._process_raw_email(
+                items[0][2],
+                uid,
+                detected_at=t_arrival,
+                idle_wakeup_ms=idle_wakeup_ms,
+                imap_fetch_ms=imap_fetch_ms,
+            )
 
         return inspected
 
-    def _process_raw_email(self, raw_bytes: bytes, uid: int, detected_at: Optional[float] = None) -> None:
+    def _process_raw_email(
+        self,
+        raw_bytes: bytes,
+        uid: int,
+        detected_at: Optional[float] = None,
+        idle_wakeup_ms: float = 0.0,
+        imap_fetch_ms: float = 0.0,
+    ) -> None:
         t0 = detected_at if detected_at is not None else time.perf_counter()
+        t_parse_start = time.perf_counter()
         try:
             subject, sender, body_html, body_plain, message_id = extract_email_parts(raw_bytes)
             if message_id and not self._mark_seen(f"mid:{message_id}"):
@@ -677,15 +769,21 @@ class ImapListener:
                 logger.info("Duplicate OTP suppressed within cooldown (uid=%d)", uid)
                 return
 
+            parse_ms = (time.perf_counter() - t_parse_start) * 1000.0
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
             self._last_latency_ms = elapsed_ms
             try:
                 setattr(result, "_detected_perf", t0)
+                setattr(result, "_stage_timings", {
+                    "idle_wakeup_ms": round(idle_wakeup_ms, 2),
+                    "imap_fetch_ms": round(imap_fetch_ms, 2),
+                    "parse_ms": round(parse_ms, 2),
+                })
             except Exception:
                 pass
             logger.info(
-                "IMAP OTP pipeline: uid=%d fetch_parse=%.1fms confidence=%.2f",
-                uid, elapsed_ms, result.confidence,
+                "IMAP OTP pipeline: uid=%d idle_wakeup_ms=%.1f imap_fetch_ms=%.1f parse_ms=%.1f total_ms=%.1f",
+                uid, idle_wakeup_ms, imap_fetch_ms, parse_ms, elapsed_ms,
             )
             self._on_otp(result, sender, subject)
         except Exception as exc:
