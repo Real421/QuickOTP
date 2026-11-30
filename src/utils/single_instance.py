@@ -129,15 +129,21 @@ class SingleInstanceGuard:
             logger.warning("Could not start activation listener: %s", exc)
 
     def release(self) -> None:
-        """Release the OS mutex and activation event handles on shutdown."""
+        """Release the OS mutex and activation event handles cleanly on shutdown."""
         self._stop_listener.set()
         if sys.platform == "win32":
             try:
                 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-                if self._event_handle is not None:
-                    kernel32.SetEvent(self._event_handle)
-                    kernel32.CloseHandle(self._event_handle)
-                    self._event_handle = None
+                ev = self._event_handle
+                thread = self._listener_thread
+                if ev is not None:
+                    kernel32.SetEvent(ev)
+                if thread is not None and thread.is_alive():
+                    thread.join(timeout=1.5)
+                if ev is not None and (thread is None or not thread.is_alive()):
+                    kernel32.CloseHandle(ev)
+                self._event_handle = None
+                self._listener_thread = None
                 if self._handle is not None:
                     kernel32.CloseHandle(self._handle)
                     self._handle = None
@@ -146,3 +152,4 @@ class SingleInstanceGuard:
         else:
             self._handle = None
             self._event_handle = None
+            self._listener_thread = None

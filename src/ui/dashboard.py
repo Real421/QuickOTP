@@ -392,7 +392,7 @@ class DashboardWindow:
         is_paused = self._listener is not None and self._listener.is_paused
         if not is_auth:
             line1 = "No email account connected"
-            line2 = "Click to connect via Quick Connect or OAuth"
+            line2 = "Click to connect your email with Quick Connect"
             line2_fg = _FG_DIM
         elif is_paused:
             line1 = state["email"]
@@ -864,7 +864,7 @@ class DashboardWindow:
         hero_bg = _TEAL_SURFACE if (is_auth and not is_paused) else _CARD
         if not is_auth:
             hero_title = "Ready to Connect"
-            hero_sub = "Connect your email in 30 seconds with Quick Connect or OAuth."
+            hero_sub = "Connect your email in ~30 seconds with Quick Connect."
             hero_fg = _FG
             badge_text = "OFFLINE"
             badge_bg, badge_fg = _CARD_ELEVATED, _FG_DIM
