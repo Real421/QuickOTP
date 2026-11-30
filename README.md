@@ -39,7 +39,7 @@
 
 ---
 
-<details>
+<!-- <details>
 <summary><strong>🔧 Advanced: Google Cloud OAuth & Building from Source</strong></summary>
 
 ### Google Cloud OAuth + Pub/Sub Mode
@@ -60,4 +60,4 @@ Run unit tests:
 venv\Scripts\python -m pytest tests/unit -v
 ```
 
-</details>
+</details> -->
